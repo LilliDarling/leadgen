@@ -100,7 +100,7 @@ q "select status, last_error, count(*) from leads group by 1, 2"
 
 Every status and stage change, including the ones you make by hand, is logged to `events` by a SQL trigger.
 
-To run a cron tick now instead of waiting, use `curl -X POST "https://<worker>/run?secret=<WEBHOOK_SECRET>"`. Locally, use `npm run dev` and then `curl "http://localhost:8787/__scheduled"`.
+To run a cron tick now instead of waiting, use `curl -X POST "https://<worker>/run?secret=<WEBHOOK_SECRET>"`. Locally, use `npm run dev` and then `curl "http://localhost:8787/__scheduled"`. `npm run dev` needs `wrangler login`, because the AI binding always runs on Cloudflare. To run without logging in, use `npm run dev:local` (with a local D1 from `npm run db:migrate:local`). Everything works except Workers AI, so with no `GROQ_API_KEY` the AI calls fail and are retried, as they would be in production.
 
 To get past the approval step, set `REQUIRE_APPROVAL` to `false`. Drafts then go straight to `approved`.
 

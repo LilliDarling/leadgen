@@ -10,7 +10,8 @@
     "db:migrate:local": "wrangler d1 migrations apply leadgen --local",
     "db:migrate": "wrangler d1 migrations apply leadgen --remote",
     "cf-typegen": "wrangler types",
-    "setup": "bash scripts/setup.sh"
+    "setup": "bash scripts/setup.sh",
+    "dev:local": "wrangler dev --local --test-scheduled"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",

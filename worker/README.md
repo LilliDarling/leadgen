@@ -44,12 +44,9 @@ npm run setup
 
 Commit the `database_id` change it makes. `.dev.vars` is gitignored.
 
-**CI** (`.github/workflows/ci.yml`) runs the typecheck and tests on every push and PR. To also deploy and migrate on each push to `main`, add two repo secrets:
+**CI** (`.github/workflows/ci.yml`) runs the typecheck and tests on every push and PR.
 
-- `CLOUDFLARE_API_TOKEN`: needs the Workers Scripts:Edit and D1:Edit permissions.
-- `CLOUDFLARE_ACCOUNT_ID`
-
-Until those secrets exist, the deploy job is skipped.
+Each push to `main` also runs `npm run setup` with values from the repo's Actions settings: secrets for keys, and variables for `SMARTLEAD_CAMPAIGN_ID`, `REQUIRE_APPROVAL` and `NOTIFY_FROM`. So once those are set in GitHub, a merge deploys everything. The deploy job is skipped until the `CLOUDFLARE_API_TOKEN` secret exists.
 
 Then set the Actors in `wrangler.toml` under `[vars]`:
 

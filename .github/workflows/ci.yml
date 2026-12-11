@@ -23,10 +23,13 @@ jobs:
       - run: npm test
 
   deploy:
-    # Runs only once the CLOUDFLARE_API_TOKEN repo secret exists (Workers Scripts:Edit + D1:Edit).
+    # Skipped until the CLOUDFLARE_API_TOKEN repo secret exists.
+    # Runs scripts/setup.sh: finds or creates the D1 database, applies
+    # migrations, deploys, and syncs the Worker's secrets from GitHub.
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency: deploy # never two deploys at once (could create two databases)
     defaults:
       run:
         working-directory: worker
@@ -44,9 +47,25 @@ jobs:
           cache-dependency-path: worker/package-lock.json
       - if: env.CLOUDFLARE_API_TOKEN != ''
         run: npm ci
-      - name: Apply D1 migrations
+      - name: Write Worker secrets for setup.sh
         if: env.CLOUDFLARE_API_TOKEN != ''
-        run: CI=1 npx wrangler d1 migrations apply leadgen --remote
-      - name: Deploy
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          SMARTLEAD_API_KEY: ${{ secrets.SMARTLEAD_API_KEY }}
+          SMARTLEAD_SIGNING_SECRET: ${{ secrets.SMARTLEAD_SIGNING_SECRET }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
+          NOTIFY_FROM: ${{ vars.NOTIFY_FROM }}
+          SMARTLEAD_CAMPAIGN_ID: ${{ vars.SMARTLEAD_CAMPAIGN_ID }}
+          REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL || 'true' }}
+        run: |
+          [ -n "$WEBHOOK_SECRET" ] || { echo "::error::set the WEBHOOK_SECRET repo secret (setup.sh would otherwise make a new one each deploy)"; exit 1; }
+          for k in APIFY_TOKEN GROQ_API_KEY SMARTLEAD_API_KEY SMARTLEAD_SIGNING_SECRET WEBHOOK_SECRET NOTIFY_EMAIL NOTIFY_FROM SMARTLEAD_CAMPAIGN_ID REQUIRE_APPROVAL; do
+            printf '%s=%s\n' "$k" "${!k}"
+          done > .dev.vars
+      - name: Set up D1, migrate, deploy, sync secrets
         if: env.CLOUDFLARE_API_TOKEN != ''
-        run: npx wrangler deploy
+        run: npm run setup
+      - if: always() && env.CLOUDFLARE_API_TOKEN != ''
+        run: rm -f .dev.vars

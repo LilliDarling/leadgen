@@ -29,20 +29,27 @@ The cron (`*/15 * * * *`) runs enrich, personalize and push in that order, 10 ro
 ```sh
 cd worker
 npm install
-
-npx wrangler d1 create leadgen          # paste the database_id into wrangler.toml
-npm run db:migrate                      # applies migrations/ to the remote D1
-
-npx wrangler secret put APIFY_TOKEN
-npx wrangler secret put GROQ_API_KEY
-npx wrangler secret put SMARTLEAD_API_KEY
-npx wrangler secret put SMARTLEAD_CAMPAIGN_ID
-npx wrangler secret put WEBHOOK_SECRET   # any long random string
-npx wrangler secret put REQUIRE_APPROVAL # true at launch
-npx wrangler secret put NOTIFY_EMAIL
-
-npm run deploy
+npx wrangler login
+cp .dev.vars.example .dev.vars   # fill in APIFY_TOKEN, GROQ_API_KEY, SMARTLEAD_*, NOTIFY_EMAIL
+npm run setup
 ```
+
+`npm run setup` can be run again safely. It does the following:
+
+1. Finds or creates the `leadgen` D1 database and writes its id into `wrangler.toml`.
+2. Applies the migrations.
+3. Deploys the Worker.
+4. Uploads the filled-in values from `.dev.vars` as secrets. It generates `WEBHOOK_SECRET` if that's empty, and `REQUIRE_APPROVAL` defaults to `true`.
+5. Prints the webhook URLs to paste into Apify and Smartlead.
+
+Commit the `database_id` change it makes. `.dev.vars` is gitignored.
+
+**CI** (`.github/workflows/ci.yml`) runs the typecheck and tests on every push and PR. To also deploy and migrate on each push to `main`, add two repo secrets:
+
+- `CLOUDFLARE_API_TOKEN`: needs the Workers Scripts:Edit and D1:Edit permissions.
+- `CLOUDFLARE_ACCOUNT_ID`
+
+Until those secrets exist, the deploy job is skipped.
 
 Then set the Actors in `wrangler.toml` under `[vars]`:
 

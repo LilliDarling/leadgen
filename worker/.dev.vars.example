@@ -1,0 +1,12 @@
+# Copy to .dev.vars for `wrangler dev`. In production use `wrangler secret put NAME`.
+APIFY_TOKEN=
+GROQ_API_KEY=
+SMARTLEAD_API_KEY=
+SMARTLEAD_CAMPAIGN_ID=
+WEBHOOK_SECRET=
+REQUIRE_APPROVAL=true
+NOTIFY_EMAIL=
+# Optional: From address for notifications (must be on your Email Routing domain).
+NOTIFY_FROM=
+# Optional: Smartlead webhook signing secret (whsec_...), if signing is turned on.
+SMARTLEAD_SIGNING_SECRET=

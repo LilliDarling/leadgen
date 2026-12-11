@@ -1,0 +1,47 @@
+name = "leadgen"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "leadgen"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+migrations_dir = "migrations"
+
+[ai]
+binding = "AI"
+remote = true
+
+[observability]
+enabled = true
+
+# Notification email for interested replies (optional). Needs Cloudflare Email
+# Routing on a domain you control, with NOTIFY_EMAIL as a verified destination.
+# Without it, notifications go to the Worker logs only.
+# [[send_email]]
+# name = "NOTIFY"
+
+# Non-secret settings. Secrets (APIFY_TOKEN, GROQ_API_KEY, SMARTLEAD_API_KEY,
+# SMARTLEAD_CAMPAIGN_ID, WEBHOOK_SECRET, REQUIRE_APPROVAL, NOTIFY_EMAIL) are set
+# with `wrangler secret put` and must not be repeated here.
+[vars]
+BATCH_SIZE = "10"
+# Apify Actor that finds the decision-maker + work email for a domain.
+# Input is a JSON template; {{domain}}, {{company}}, {{email}} are filled in.
+CONTACT_ACTOR = "CHANGE_ME~contact-finder"
+CONTACT_ACTOR_INPUT = '{"domains":["{{domain}}"],"maxResults":5}'
+# Apify Actor that verifies an email address.
+VERIFY_ACTOR = "CHANGE_ME~email-verifier"
+VERIFY_ACTOR_INPUT = '{"emails":["{{email}}"]}'
+# Keep catch-all / unknown emails? false keeps bounces down.
+ALLOW_RISKY_EMAILS = "false"
+GROQ_MODEL = "openai/gpt-oss-120b"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+# Opener A/B variants to rotate through (see src/lib/ai.ts).
+OPENER_VARIANTS = "A"
+# Push stops feeding Smartlead when the 7-day bounce rate is over this.
+MAX_BOUNCE_PCT = "3"

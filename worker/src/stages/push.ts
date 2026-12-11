@@ -1,13 +1,13 @@
 /**
- * push — cron. approved -> queued.
+ * push — cron. Lane 2 only: approved -> queued, 10 rows per tick.
  * Adds approved leads to the Smartlead campaign in one request, with the opener
  * as custom field `opener`. Checks the suppression list again first, and stops
  * feeding the campaign while the 7-day bounce rate is too high.
  */
-import { num, type Env } from '../env';
+import { batchSize, num, type Env } from '../env';
 import type { Budget } from '../lib/budget';
 import { domainOf, errorText, kill, moveStmt, now, pick, type Lead } from '../lib/db';
-import { addLeads, MAX_LEADS_PER_REQUEST } from '../lib/sender';
+import { addLeads } from '../lib/sender';
 
 export interface PushResult {
   picked: number;
@@ -29,7 +29,7 @@ export async function push(env: Env, budget: Budget): Promise<PushResult> {
     return { picked: 0, queued: 0, dead: 0, paused: msg };
   }
 
-  const leads = await pick(env.DB, 'approved', MAX_LEADS_PER_REQUEST);
+  const leads = await pick(env.DB, 'approved', batchSize(env), 2);
   const r: PushResult = { picked: leads.length, queued: 0, dead: 0 };
   if (!leads.length || !budget.has(1)) return r;
 
@@ -38,7 +38,7 @@ export async function push(env: Env, budget: Budget): Promise<PushResult> {
     .prepare(
       `select l.id, s.value from leads l join suppression s
          on s.value = lower(l.email) or s.value = lower(l.domain) or s.value = substr(lower(l.email), instr(l.email, '@') + 1)
-       where l.status = 'approved'`,
+       where l.lane = 2 and l.status = 'approved'`,
     )
     .all<{ id: string; value: string }>();
   const blockedIds = new Map(blocked.results.map((b) => [b.id, b.value]));

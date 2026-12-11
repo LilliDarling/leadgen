@@ -1,0 +1,27 @@
+{
+  "_note": "Shapes follow the scrapesage/ycombinator-scraper README sample company record. The long-description field name is not documented ('longDescription' is a guess). Not yet checked against a real run.",
+  "items": [
+    {
+      "type": "company", "id": 30001, "name": "Quillstack", "slug": "quillstack", "ycUrl": "https://www.ycombinator.com/companies/quillstack",
+      "website": "https://www.quillstack.dev/", "oneLiner": "API-first contract redlining for legal teams",
+      "longDescription": "Quillstack plugs into Word and Google Docs and suggests redlines from your playbook.",
+      "batchName": "Fall 2026", "batchSeason": "Fall", "batchYear": 2026, "batchCode": "F26", "status": "Active",
+      "teamSize": 4, "industry": "B2B", "subindustry": "Legal", "tags": ["Legal Tech", "AI"], "regions": ["United States of America"],
+      "location": "San Francisco, CA", "isHiring": true,
+      "founders": [
+        { "name": "Riley Chen", "title": "Co-Founder & CTO", "linkedin": "https://www.linkedin.com/in/rileychen", "twitter": null },
+        { "name": "Morgan Diaz", "title": "Co-Founder & CEO", "linkedin": "https://www.linkedin.com/in/morgandiaz", "twitter": null }
+      ],
+      "foundersCount": 2
+    },
+    {
+      "type": "job", "companyName": "Quillstack", "companySlug": "quillstack", "batchName": "Fall 2026", "jobTitle": "Founding Engineer", "applyUrl": "https://www.ycombinator.com/companies/quillstack/jobs/1"
+    },
+    {
+      "type": "company", "id": 30002, "name": "NoSite Labs", "website": "", "oneLiner": "Stealth", "batchName": "Fall 2026", "founders": []
+    },
+    {
+      "type": "company", "id": 30003, "name": "YC Page Only", "website": "https://www.ycombinator.com/companies/ycpageonly", "oneLiner": "x", "batchName": "Fall 2026"
+    }
+  ]
+}

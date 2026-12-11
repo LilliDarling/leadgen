@@ -1,10 +1,19 @@
 /**
  * D1 helpers and status moves. leads.status is the only thing that moves work
- * along; every status/stage change is logged to events by the SQL triggers.
+ * along; every status/stage change is logged to events by the SQL trigger
+ * (leads_status_change), so a move here and a change by hand in the D1
+ * console are both logged, exactly once.
+ *
+ * Lane 1 (intent):     new -> enriched -> drafted -> listed -> posted -> replied   (end: skipped)
+ * Lane 2 (cold email): new -> enriched -> drafted -> approved -> queued -> replied (end: dead, bounced, unsubscribed)
+ * Either lane ends at 'dead' after MAX_ATTEMPTS failures.
  */
+
+export type Lane = 1 | 2;
 
 export type Status =
   | 'new' | 'enriched' | 'drafted' | 'approved' | 'queued' | 'replied'
+  | 'listed' | 'posted' | 'skipped'
   | 'dead' | 'bounced' | 'unsubscribed';
 
 export const MAX_ATTEMPTS = 3;
@@ -12,6 +21,13 @@ export const MAX_ATTEMPTS = 3;
 export interface Lead {
   id: string;
   source_id: string | null;
+  lane: Lane;
+  platform: string | null;
+  author_handle: string | null;
+  post_url: string | null;
+  post_text: string | null;
+  fit_score: number | null;
+  reply_draft: string | null;
   company: string | null;
   domain: string | null;
   industry: string | null;
@@ -53,6 +69,7 @@ const WRITABLE = new Set([
   'approved_at', 'queued_at', 'first_sent_at', 'last_sent_at', 'emails_sent', 'last_step',
   'replied_at', 'reply_step', 'reply_category', 'temperature', 'reply_summary', 'bounced_at', 'unsubscribed_at',
   'attempts', 'last_error',
+  'platform', 'author_handle', 'post_url', 'post_text', 'fit_score', 'reply_draft', 'listed_at', 'posted_at', 'skip_reason',
 ]);
 
 export type Fields = Record<string, string | number | null | undefined>;
@@ -73,12 +90,15 @@ function setClause(fields: Fields): { sql: string; values: (string | number | nu
   return { sql: parts.join(', '), values };
 }
 
-/** Rows waiting at a status, oldest first. */
-export async function pick(db: D1Database, status: Status, limit: number): Promise<Lead[]> {
-  const { results } = await db
-    .prepare('select * from leads where status = ? order by updated_at, created_at limit ?')
-    .bind(status, limit)
-    .all<Lead>();
+/**
+ * Rows waiting at a status, oldest first: at most `limit`, across both lanes
+ * unless `lane` is given. Oldest-first across lanes means neither lane starves.
+ */
+export async function pick(db: D1Database, status: Status, limit: number, lane?: Lane): Promise<Lead[]> {
+  const { results } = await (lane
+    ? db.prepare('select * from leads where lane = ? and status = ? order by updated_at, created_at limit ?').bind(lane, status, limit)
+    : db.prepare('select * from leads where status = ? order by updated_at, created_at limit ?').bind(status, limit)
+  ).all<Lead>();
   return results;
 }
 
@@ -124,12 +144,26 @@ export async function kill(db: D1Database, id: string, from: Status, reason: str
   await move(db, id, from, 'dead', { last_error: reason.slice(0, 500) });
 }
 
+/** Lane 1 end state: not worth a reply (low fit, skipped by hand...). */
+export async function skip(db: D1Database, id: string, from: Status, reason: string, fields: Fields = {}): Promise<boolean> {
+  return move(db, id, from, 'skipped', { ...fields, skip_reason: reason.slice(0, 500) });
+}
+
 export function errorText(error: unknown): string {
   const s = error instanceof Error ? error.message : String(error);
   return s.slice(0, 500);
 }
 
 export const domainOf = (email: string) => email.split('@')[1]?.toLowerCase() ?? '';
+
+/**
+ * Suppression key for a lane 1 author: '<platform>:<handle>', lower case,
+ * without '@' or 'u/'. So the same name on two platforms doesn't collide.
+ */
+export function handleKey(platform: string | null | undefined, handle: string | null | undefined): string | null {
+  const h = handle?.trim().toLowerCase().replace(/^@|^\/?u\//, '');
+  return platform && h ? `${platform.toLowerCase()}:${h}` : null;
+}
 
 /** Values (emails or domains) from `candidates` that are on the suppression list. */
 export async function suppressed(db: D1Database, candidates: (string | null | undefined)[]): Promise<Set<string>> {

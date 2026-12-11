@@ -1,0 +1,51 @@
+{
+  "_note": "Shapes follow the xquik/x-tweet-scraper README (Legacy output, plus one 'flat' preset item). Not yet checked against a real run: compare with one item from your dataset.",
+  "items": [
+    {
+      "id": "1866000000000000001",
+      "text": "Looking for a developer to build a Shopify app that syncs inventory with our ERP. Paid project, about 4 weeks. DMs open.",
+      "createdAt": "Wed Dec 09 15:20:00 +0000 2026",
+      "url": "https://x.com/shopowner/status/1866000000000000001",
+      "author": { "id": "111", "username": "shopowner", "name": "Dana Shop", "followers": 900, "verified": false },
+      "lang": "en", "likeCount": 4, "retweetCount": 0, "replyCount": 2, "isReply": false, "isQuoteStatus": false
+    },
+    {
+      "id": "1866000000000000002",
+      "text": "Need a developer who knows Stripe billing to fix our subscription upgrades. Budget $2-3k.",
+      "createdAt": "Wed Dec 09 16:00:00 +0000 2026",
+      "tweetUrl": "https://twitter.com/saasfounder/status/1866000000000000002",
+      "authorUsername": "saasfounder",
+      "authorName": "Sam Founder"
+    },
+    {
+      "id": "1866000000000000003",
+      "text": "RT @someone: Looking for a developer to build our MVP",
+      "url": "https://x.com/rter/status/1866000000000000003",
+      "author": { "username": "rter" }
+    },
+    {
+      "id": "1866000000000000004",
+      "text": "Freelance React dev here, available for new projects! Need a developer? DM me",
+      "url": "https://x.com/freelancer/status/1866000000000000004",
+      "author": { "username": "freelancer" }
+    },
+    {
+      "id": "1866000000000000005",
+      "text": "We're recruiting a senior Node developer for our client, a fintech in NYC. Need a developer ASAP!",
+      "url": "https://x.com/recruiter/status/1866000000000000005",
+      "author": { "username": "recruiter" }
+    },
+    {
+      "id": "1866000000000000006",
+      "text": "Looking for a developer to build my app idea. Equity only for now, huge upside!",
+      "url": "https://x.com/ideaguy/status/1866000000000000006",
+      "author": { "username": "ideaguy" }
+    },
+    {
+      "id": "1866000000000000007",
+      "text": "Looking for a technical cofounder to build an AI tool with me",
+      "url": "https://x.com/cofounder/status/1866000000000000007",
+      "author": { "username": "cofounder" }
+    }
+  ]
+}

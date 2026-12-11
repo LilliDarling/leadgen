@@ -17,17 +17,19 @@ say "Reading .dev.vars"
 [[ -f .dev.vars ]] || { cp .dev.vars.example .dev.vars; die "created .dev.vars from the example: fill in the keys, then rerun"; }
 get() { grep -E "^$1=" .dev.vars | tail -1 | cut -d= -f2- || true; }
 
-if [[ -z "$(get WEBHOOK_SECRET)" ]]; then
-  secret="$(openssl rand -hex 24)"
-  if grep -qE '^WEBHOOK_SECRET=' .dev.vars; then sed -i.bak "s/^WEBHOOK_SECRET=.*/WEBHOOK_SECRET=$secret/" .dev.vars && rm -f .dev.vars.bak
-  else echo "WEBHOOK_SECRET=$secret" >> .dev.vars; fi
-  echo "generated WEBHOOK_SECRET and saved it in .dev.vars"
-fi
+for k in WEBHOOK_SECRET MARK_SECRET; do
+  if [[ -z "$(get "$k")" ]]; then
+    secret="$(openssl rand -hex 24)"
+    if grep -qE "^$k=" .dev.vars; then sed -i.bak "s/^$k=.*/$k=$secret/" .dev.vars && rm -f .dev.vars.bak
+    else echo "$k=$secret" >> .dev.vars; fi
+    echo "generated $k and saved it in .dev.vars"
+  fi
+done
 missing=()
 for k in APIFY_TOKEN SMARTLEAD_API_KEY SMARTLEAD_CAMPAIGN_ID; do [[ -n "$(get "$k")" ]] || missing+=("$k"); done
 (( ${#missing[@]} == 0 )) || die "fill these in .dev.vars: ${missing[*]}"
 [[ -n "$(get GROQ_API_KEY)" ]] || echo "note: no GROQ_API_KEY, so all AI calls will use Workers AI"
-[[ -n "$(get NOTIFY_EMAIL)" ]] || echo "note: no NOTIFY_EMAIL, so interested replies are only logged"
+[[ -n "$(get DISCORD_WEBHOOK_URL)" ]] || echo "note: no DISCORD_WEBHOOK_URL, so there is no lane 1 digest and hot/warm replies are only logged"
 
 say "D1 database"
 db_id="$(wr d1 list --json 2>/dev/null | node -e '
@@ -52,15 +54,16 @@ echo "$deploy_out" | tail -6
 url="$(echo "$deploy_out" | grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' | head -1 || true)"
 
 say "Uploading secrets"
-node -e '
+DEPLOY_URL="$url" node -e '
   const fs = require("fs");
-  const keep = ["APIFY_TOKEN","GROQ_API_KEY","SMARTLEAD_API_KEY","SMARTLEAD_CAMPAIGN_ID","WEBHOOK_SECRET","REQUIRE_APPROVAL","NOTIFY_EMAIL","NOTIFY_FROM","SMARTLEAD_SIGNING_SECRET"];
+  const keep = ["APIFY_TOKEN","GROQ_API_KEY","SMARTLEAD_API_KEY","SMARTLEAD_CAMPAIGN_ID","WEBHOOK_SECRET","MARK_SECRET","DISCORD_WEBHOOK_URL","REQUIRE_APPROVAL","FIT_THRESHOLD","PUBLIC_URL","SMARTLEAD_SIGNING_SECRET"];
   const out = {};
   for (const line of fs.readFileSync(".dev.vars", "utf8").split(/\r?\n/)) {
     const m = line.match(/^([A-Z_]+)=(.*)$/);
     if (m && keep.includes(m[1]) && m[2].trim()) out[m[1]] = m[2].trim();
   }
   out.REQUIRE_APPROVAL ??= "true";
+  if (!out.PUBLIC_URL && process.env.DEPLOY_URL) out.PUBLIC_URL = process.env.DEPLOY_URL;
   fs.writeFileSync(".secrets.tmp.json", JSON.stringify(out));
 '
 trap 'rm -f .secrets.tmp.json' EXIT
@@ -73,7 +76,9 @@ src="$(wr d1 execute leadgen --remote --json --command "select apify_actor from 
 
 ws="$(get WEBHOOK_SECRET)"
 say "Done. Webhook URLs (contain the secret, so keep them private):"
-echo "  Apify (Run succeeded):  ${url:-https://<worker>}/ingest?source=contract-jobs&secret=$ws"
+echo "  Apify (Run succeeded), one per Actor, with source = x | reddit | yc | contract-jobs:"
+echo "                          ${url:-https://<worker>}/ingest?source=<source>&secret=$ws"
 echo "  Smartlead (EMAIL_SENT, EMAIL_REPLY, EMAIL_BOUNCE, LEAD_UNSUBSCRIBED):"
 echo "                          ${url:-https://<worker>}/replies?secret=$ws"
 echo "  Run a tick now:         curl -X POST '${url:-https://<worker>}/run?secret=$ws'"
+echo "  Run the daily jobs now: curl -X POST '${url:-https://<worker>}/run?daily=1&secret=$ws'"

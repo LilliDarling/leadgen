@@ -9,6 +9,8 @@ export default defineConfig(async () => {
         wrangler: { configPath: './wrangler.toml' },
         remoteBindings: false,
         miniflare: {
+          // A second, empty database for the migration test (old schema + data, then 0003).
+          d1Databases: ['MIGRATION_DB'],
           bindings: {
             TEST_MIGRATIONS: migrations,
             WEBHOOK_SECRET: 'test-secret',
@@ -17,7 +19,8 @@ export default defineConfig(async () => {
             SMARTLEAD_API_KEY: 'sl-key',
             SMARTLEAD_CAMPAIGN_ID: '777',
             REQUIRE_APPROVAL: 'true',
-            NOTIFY_EMAIL: 'me@example.com',
+            MARK_SECRET: 'mark-secret',
+            PUBLIC_URL: 'https://w.test',
           },
         },
       }),

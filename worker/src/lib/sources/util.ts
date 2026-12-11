@@ -1,8 +1,18 @@
 /** Types and helpers shared by source mappers. */
 
-/** What a mapper returns: lead columns filled from one Apify dataset item. */
+/**
+ * What a mapper returns: lead columns filled from one dataset item. The lane
+ * comes from the source row, not the mapper.
+ */
 export interface LeadInput {
+  platform?: string | null;
+  // lane 1
+  author_handle?: string | null;
+  post_url?: string | null;
+  post_text?: string | null;
+  // lane 2
   company?: string | null;
+  company_size?: string | null;
   domain?: string | null;
   industry?: string | null;
   location?: string | null;
@@ -20,7 +30,7 @@ export interface LeadInput {
   job_posted_at?: string | null;
 }
 
-/** Map one dataset item, or return null to skip it. */
+/** Map one dataset item, or return null to skip it (unusable, or caught by a skip rule). */
 export type Mapper = (item: Record<string, unknown>) => LeadInput | null;
 
 /** First non-empty string among several possible field names (dot paths allowed). */
@@ -67,3 +77,68 @@ export const cleanEmail = (v: string | null | undefined) => {
 };
 
 export const clip = (v: string | null | undefined, n: number) => (v ? v.replace(/\s+/g, ' ').trim().slice(0, n) : null);
+
+/** Headcount ('35', '11-50', '1,000+') to the size buckets the AI uses. */
+export function normalizeSize(v: string | null | undefined): string | null {
+  if (!v) return null;
+  const n = Number(String(v).replace(/[,+]/g, '').split(/[-–\s]/)[0]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n <= 10) return '1-10';
+  if (n <= 50) return '11-50';
+  if (n <= 200) return '51-200';
+  if (n <= 500) return '201-500';
+  if (n <= 1000) return '501-1000';
+  return '1000+';
+}
+
+/** Decode the HTML entities HN uses (&#x2F; &#x27; &quot; &amp; ...). */
+export function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+/** HTML (HN comments) to plain text: paragraphs to blank lines, links to their URL, entities decoded. */
+export function htmlText(html: string): string {
+  return decodeEntities(
+    html
+      .replace(/<a\s[^>]*href="([^"]*)"[^>]*>[\s\S]*?<\/a>/gi, '$1')
+      .replace(/<p>/gi, '\n\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ''),
+  )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// ---------------------------------------------------------------- lane 1 skip rules
+
+/**
+ * Posts lane 1 never replies to. Keyword rules, so they will miss some and
+ * catch a few they shouldn't; the AI fit score is the second filter.
+ */
+const SKIP_RULES: [reason: string, re: RegExp][] = [
+  // The author is offering work, not hiring.
+  ['seeking work', /^\s*seeking work\b|\[\s*for hire\s*\]|\b(available for (hire|work|freelance|new projects)|open to (work|new projects|freelance)|#opentowork|hire me\b|my services|dm me for (your|a) (project|website|app))/i],
+  // Recruiters, agencies, staffing.
+  ['recruiter or agency', /\b(recruit(er|ers|ing|ment)|staffing|talent (acquisition|partner)|head-?hunt\w*|on behalf of (a|an|our|my) client|our client|for (a|our) client|white[- ]label|we are an? (\w+ )?(agency|consultancy|dev shop)|placement fee|contract-to-hire via)\b/i],
+  // Unpaid or equity only.
+  ['unpaid or equity-only', /\b(unpaid|no pay\b|without pay|for free\b|free of charge|volunteer(ing)?\b|pro bono|equity[- ]only|only equity|(paid|compensated|payment) (in|with) equity|sweat equity|rev(enue)?[- ]share only|(looking for|seeking|need|want) an? (technical |tech )?co-?founder)/i],
+];
+
+/** Why a lane 1 post should be skipped, or null to keep it. */
+export function skipReason(text: string | null | undefined): string | null {
+  if (!text) return 'empty post';
+  for (const [reason, re] of SKIP_RULES) if (re.test(text)) return reason;
+  return null;
+}
+
+/** Like clip, but keeps line breaks (at most one blank line in a row): for post text. */
+export const clipText = (v: string | null | undefined, n: number) =>
+  v ? v.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, n) : null;

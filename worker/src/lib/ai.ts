@@ -1,7 +1,10 @@
 /**
- * All AI calls live here: Groq first, Cloudflare Workers AI if Groq is down,
- * rate-limited, out of budget or returns something unusable.
+ * All AI calls live here: Groq first, Cloudflare Workers AI if Groq errors,
+ * is rate-limited (429), is out of budget, or returns something unusable.
  * Changing providers touches only this file.
+ *
+ * Prompts: lane 1 fit score + public reply draft; lane 2 company label + email
+ * opener (job-post variants, and a YC variant that names the product); reply sorting.
  */
 import type { Env } from '../env';
 import { BudgetExhausted, type Budget } from './budget';
@@ -61,7 +64,7 @@ async function workersAi(env: Env, p: Prompt): Promise<string> {
  * `validate` returns the typed value or throws; a Groq answer that fails
  * validation also falls through to Workers AI.
  */
-async function ask<T>(env: Env, budget: Budget, p: Prompt, validate: (o: Record<string, unknown>) => T): Promise<{ value: T; provider: Provider }> {
+export async function ask<T>(env: Env, budget: Budget, p: Prompt, validate: (o: Record<string, unknown>) => T): Promise<{ value: T; provider: Provider }> {
   const errors: string[] = [];
   if (env.GROQ_API_KEY && budget.has(1)) {
     try {
@@ -116,6 +119,104 @@ function safeArray(json: string): unknown {
   } catch {
     return json;
   }
+}
+
+/** Lane 1 facts the prompts use: the post, not a company. */
+function postFacts(lead: Lead): string {
+  const facts: Record<string, unknown> = {
+    platform: lead.platform,
+    author: lead.author_handle,
+    posted_at: lead.job_posted_at,
+    budget: lead.budget,
+    location: lead.location,
+    post: lead.post_text?.slice(0, 3000),
+  };
+  return JSON.stringify(Object.fromEntries(Object.entries(facts).filter(([, v]) => v != null && v !== '')), null, 1);
+}
+
+const PLACEHOLDER = /[{}\[\]<>]|\b(?:lorem|placeholder|your name|company name)\b/i;
+
+// ---------------------------------------------------------------- lane 1 enrich: fit score
+
+export const FIT_PROMPT_VERSION = 'fit-v1';
+
+export interface Fit {
+  fit_score: number;
+  market: string;
+  reason: string;
+}
+
+export function validateFit(o: Record<string, unknown>): Fit {
+  const n = typeof o.fit_score === 'number' ? o.fit_score : Number(str(o.fit_score));
+  if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error(`bad fit_score: ${String(o.fit_score)}`);
+  const market = str(o.market)?.toLowerCase().replace(/[\s-]+/g, '_');
+  return {
+    fit_score: Math.round(n),
+    market: market && (MARKETS as readonly string[]).includes(market) ? market : 'other',
+    reason: (str(o.reason) ?? '').slice(0, 300),
+  };
+}
+
+export function scoreFit(env: Env, budget: Budget, lead: Lead) {
+  return ask<Fit>(
+    env,
+    budget,
+    {
+      system:
+        'You screen public posts for an independent full-stack software developer (web apps, APIs, SaaS, ' +
+        'integrations, automation, AI features). Decide how good a lead the post is: is the author asking to hire ' +
+        'and pay someone for development work this developer could do? Answer with JSON only: ' +
+        `{"fit_score": integer 0-100, "market": one of ${JSON.stringify(MARKETS)}, "reason": one short sentence}. ` +
+        'Score 80-100: a concrete, paid software project or role a freelancer can take. 50-79: probably paid dev work, ' +
+        'but vague. 20-49: unclear, or mostly non-dev work (design only, marketing, data entry). 0-19: not hiring ' +
+        '(the author is offering their own services, a recruiter or agency, unpaid, equity-only, a joke, or news).',
+      user: `Post:\n${postFacts(lead)}`,
+      maxTokens: 120,
+    },
+    validateFit,
+  );
+}
+
+// ---------------------------------------------------------------- lane 1 personalize: public reply
+
+export const REPLY_PROMPT_VERSION = 'reply-v1';
+
+/** Max reply length per platform. X counts 280; Reddit and HN are kept short on purpose. */
+export const REPLY_LIMITS: Record<string, number> = { x: 280, reddit: 600, hn: 600 };
+export const replyLimit = (platform: string | null) => REPLY_LIMITS[platform ?? ''] ?? 600;
+
+export function validateReply(o: Record<string, unknown>, limit: number): string {
+  const reply = str(o.reply)?.replace(/^["']|["']$/g, '');
+  if (!reply) throw new Error('reply missing');
+  if (reply.length < 20) throw new Error('reply too short');
+  if (reply.length > limit) throw new Error(`reply too long: ${reply.length} > ${limit} chars`);
+  if (PLACEHOLDER.test(reply)) throw new Error(`reply has placeholders: ${reply.slice(0, 80)}`);
+  if (/https?:\/\/|www\./i.test(reply)) throw new Error('reply has a link');
+  if (/(^|\s)#\w/.test(reply)) throw new Error('reply has a hashtag');
+  return reply;
+}
+
+export async function draftReply(env: Env, budget: Budget, lead: Lead) {
+  const limit = replyLimit(lead.platform);
+  const where = lead.platform === 'x' ? 'a reply on X' : lead.platform === 'hn' ? 'a reply on Hacker News' : 'a comment on Reddit';
+  const { value, provider } = await ask(
+    env,
+    budget,
+    {
+      system:
+        `You write ${where} from an independent software developer to someone who publicly asked for a developer. ` +
+        'Sound like a real person who read the post: warm, direct, specific. Not salesy: no pitch, no list of ' +
+        'skills, no superlatives, no "I can help you with that!". Mention one concrete detail from their post and ' +
+        'either one relevant thing you have built or one short, useful question. End by inviting them to DM. ' +
+        `Rules: under ${limit} characters in total, plain text, no greeting line, no sign-off, no links, no hashtags, ` +
+        'no emojis, no placeholders or brackets, do not mention AI, do not invent facts that are not in the post. ' +
+        'Answer with JSON only: {"reply": "..."}',
+      user: `Post:\n${postFacts(lead)}`,
+      maxTokens: 200,
+    },
+    (o) => validateReply(o, limit),
+  );
+  return { reply: value, provider, promptVersion: `${REPLY_PROMPT_VERSION}-${lead.platform ?? 'any'}` };
 }
 
 // ---------------------------------------------------------------- enrich: market + size
@@ -195,12 +296,41 @@ export function validateOpener(o: Record<string, unknown>): string {
   if (!opener) throw new Error('opener missing');
   if (opener.length < 40) throw new Error('opener too short');
   if (opener.length > 450) throw new Error('opener too long');
-  if (/[{}\[\]<>]|\b(?:lorem|placeholder|your name|company name)\b/i.test(opener)) throw new Error(`opener has placeholders: ${opener.slice(0, 80)}`);
+  if (PLACEHOLDER.test(opener)) throw new Error(`opener has placeholders: ${opener.slice(0, 80)}`);
   if (/^(hi|hello|hey|dear)\b/i.test(opener)) throw new Error('opener starts with a greeting');
   return opener;
 }
 
+/** YC (signal_type 'funding') openers: about their product, not a job post. */
+export const YC_PROMPT_VERSION = 'yc-opener-v1';
+
+const YC_SYSTEM =
+  'You write the first lines of a cold email from an independent software developer to a founder of a startup ' +
+  'that just went through Y Combinator. Name their product by its name and say in your own words what it does, ' +
+  'using only the data given; then one specific, honest observation about building it (a hard part, a likely ' +
+  'next step). Sound like a peer engineer, not a salesperson. Rules: 2 or 3 short sentences, under 60 words in ' +
+  'total. Plain text, no greeting, no sign-off, no links, no emojis, no placeholders or brackets. Do not pitch, ' +
+  'do not congratulate on YC, do not mention AI unless their product is AI, do not invent facts. ' +
+  'Answer with JSON only: {"opener": "..."}';
+
+/** A YC opener must name the company (the product), or it isn't specific enough. */
+export function validateYcOpener(o: Record<string, unknown>, company: string | null): string {
+  const opener = validateOpener(o);
+  const name = company?.trim().toLowerCase();
+  if (name && !opener.toLowerCase().includes(name)) throw new Error(`opener does not name ${company}`);
+  return opener;
+}
+
 export async function writeOpener(env: Env, budget: Budget, lead: Lead, variant: string) {
+  if (lead.signal_type === 'funding') {
+    const { value, provider } = await ask(
+      env,
+      budget,
+      { system: YC_SYSTEM, user: `Company data:\n${leadFacts(lead)}`, maxTokens: 200 },
+      (o) => validateYcOpener(o, lead.company),
+    );
+    return { opener: value, provider, promptVersion: YC_PROMPT_VERSION };
+  }
   const { value, provider } = await ask(
     env,
     budget,

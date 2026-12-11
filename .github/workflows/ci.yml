@@ -55,13 +55,16 @@ jobs:
           SMARTLEAD_API_KEY: ${{ secrets.SMARTLEAD_API_KEY }}
           SMARTLEAD_SIGNING_SECRET: ${{ secrets.SMARTLEAD_SIGNING_SECRET }}
           WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
-          NOTIFY_FROM: ${{ vars.NOTIFY_FROM }}
+          MARK_SECRET: ${{ secrets.MARK_SECRET }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           SMARTLEAD_CAMPAIGN_ID: ${{ vars.SMARTLEAD_CAMPAIGN_ID }}
           REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL || 'true' }}
+          FIT_THRESHOLD: ${{ vars.FIT_THRESHOLD || '60' }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
         run: |
           [ -n "$WEBHOOK_SECRET" ] || { echo "::error::set the WEBHOOK_SECRET repo secret (setup.sh would otherwise make a new one each deploy)"; exit 1; }
-          for k in APIFY_TOKEN GROQ_API_KEY SMARTLEAD_API_KEY SMARTLEAD_SIGNING_SECRET WEBHOOK_SECRET NOTIFY_EMAIL NOTIFY_FROM SMARTLEAD_CAMPAIGN_ID REQUIRE_APPROVAL; do
+          [ -n "$MARK_SECRET" ] || { echo "::error::set the MARK_SECRET repo secret (setup.sh would otherwise make a new one each deploy, breaking old digest links)"; exit 1; }
+          for k in APIFY_TOKEN GROQ_API_KEY SMARTLEAD_API_KEY SMARTLEAD_SIGNING_SECRET WEBHOOK_SECRET MARK_SECRET DISCORD_WEBHOOK_URL SMARTLEAD_CAMPAIGN_ID REQUIRE_APPROVAL FIT_THRESHOLD PUBLIC_URL; do
             printf '%s=%s\n' "$k" "${!k}"
           done > .dev.vars
       - name: Set up D1, migrate, deploy, sync secrets

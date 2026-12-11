@@ -1,25 +1,33 @@
 /**
- * ingest — Apify webhook -> /ingest.
- * Pulls the run's dataset, maps items with the source's mapper, skips anything
- * suppressed, and upserts on email or domain. New rows land at status 'new'.
+ * ingest — new rows land at status 'new', with the lane of their source.
+ *   - Apify webhook -> /ingest: pulls the run's dataset and maps it with the source's mapper.
+ *   - Daily cron -> pullHn: this month's HN "Seeking freelancer?" thread.
+ *
+ * Lane 1 dedupes on post_url and skips suppressed authors ('<platform>:<handle>').
+ * Lane 2 dedupes on email or domain (filling gaps in rows it already has) and
+ * skips suppressed emails and domains.
  */
 import type { Env } from '../env';
 import { datasetItems } from '../lib/apify';
 import type { Budget } from '../lib/budget';
-import { now, suppressed } from '../lib/db';
-import { mappers, type LeadInput } from '../lib/sources';
+import { handleKey, now, suppressed, type Lane } from '../lib/db';
+import { mappers, type LeadInput, type Mapper } from '../lib/sources';
+import { findThread, threadComments } from '../lib/sources/hn';
 
 export interface IngestResult {
   source: string;
+  lane: Lane;
   items: number;
   inserted: number;
   updated: number;
-  skipped: { unmapped: number; suppressed: number; duplicate_in_run: number };
+  skipped: { unmapped: number; suppressed: number; duplicate_in_run: number; already_have: number };
 }
 
 interface SourceRow {
   id: string;
-  apify_actor: string;
+  lane: Lane;
+  apify_actor: string | null;
+  actor_input: string;
   active: number;
 }
 
@@ -30,6 +38,12 @@ interface ApifyPayload {
   resource?: { actId?: string; defaultDatasetId?: string; status?: string };
   datasetId?: string;
 }
+
+/**
+ * Most items one webhook reads. Keeps JSON parsing well inside the free plan's
+ * CPU limit; set the Actor's max items (maxItems...) at or below this.
+ */
+export const MAX_DATASET_ITEMS = 300;
 
 export class IngestError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -47,13 +61,28 @@ export async function ingest(env: Env, budget: Budget, payload: ApifyPayload, so
   const mapper = mappers[source.id];
   if (!mapper) throw new IngestError(`no mapper registered for source '${source.id}'`, 500);
 
-  const items = await datasetItems(budget, env.APIFY_TOKEN, datasetId);
+  const items = await datasetItems(budget, env.APIFY_TOKEN, datasetId, MAX_DATASET_ITEMS);
+  return store(env, source, mapper, items);
+}
+
+/** Daily: this month's HN freelancer thread. Nothing if it hasn't been posted yet. */
+export async function pullHn(env: Env, budget: Budget, at = new Date()): Promise<IngestResult | { ignored: string }> {
+  const source = await findSource(env.DB, 'hn', undefined);
+  const query = (parseJson(source.actor_input).query as string | undefined) ?? 'Seeking freelancer';
+  const storyId = await findThread(budget, at, query);
+  if (!storyId) return { ignored: 'no HN freelancer thread this month' };
+  const items = await threadComments(budget, storyId);
+  return store(env, source, mappers.hn, items);
+}
+
+async function store(env: Env, source: SourceRow, mapper: Mapper, items: unknown[]): Promise<IngestResult> {
   const result: IngestResult = {
     source: source.id,
+    lane: source.lane,
     items: items.length,
     inserted: 0,
     updated: 0,
-    skipped: { unmapped: 0, suppressed: 0, duplicate_in_run: 0 },
+    skipped: { unmapped: 0, suppressed: 0, duplicate_in_run: 0, already_have: 0 },
   };
 
   // 1. map + normalize + dedupe inside this run
@@ -64,15 +93,16 @@ export async function ingest(env: Env, budget: Budget, payload: ApifyPayload, so
     try {
       lead = item && typeof item === 'object' ? mapper(item as Record<string, unknown>) : null;
     } catch (e) {
-      console.warn(`[ingest] mapper threw on an item: ${e}`);
+      console.warn(`[ingest] ${source.id} mapper threw on an item: ${e}`);
     }
     if (!lead) {
       result.skipped.unmapped++;
       continue;
     }
+    lead.platform ??= source.id;
     lead.email = lead.email?.toLowerCase() || null;
     lead.domain = lead.domain?.toLowerCase() || null;
-    const keys = [lead.email && `e:${lead.email}`, lead.domain && `d:${lead.domain}`].filter(Boolean) as string[];
+    const keys = (source.lane === 1 ? [lead.post_url && `u:${lead.post_url}`] : [lead.email && `e:${lead.email}`, lead.domain && `d:${lead.domain}`]).filter(Boolean) as string[];
     if (!keys.length) {
       result.skipped.unmapped++;
       continue;
@@ -85,36 +115,57 @@ export async function ingest(env: Env, budget: Budget, payload: ApifyPayload, so
     mapped.push(lead);
   }
 
-  // 2. suppression list, checked on email and domain
-  const blocked = await suppressed(env.DB, mapped.flatMap((l) => [l.email, l.domain]));
+  // 2. suppression list: author handle (lane 1), email and domain (lane 2)
+  const keysOf = (l: LeadInput) => (source.lane === 1 ? [handleKey(l.platform, l.author_handle)] : [l.email, l.domain]);
+  const blocked = await suppressed(env.DB, mapped.flatMap(keysOf));
   const fresh = mapped.filter((l) => {
-    const hit = (l.email && blocked.has(l.email)) || (l.domain && blocked.has(l.domain));
+    const hit = keysOf(l).some((k) => k && blocked.has(k));
     if (hit) result.skipped.suppressed++;
     return !hit;
   });
 
-  // 3. which ones exist already (by email or domain)
-  const existing = await findExisting(env.DB, fresh);
+  if (source.lane === 1) await storeLane1(env, source, fresh, result);
+  else await storeLane2(env, source, fresh, result);
+  return result;
+}
 
-  // 4. one atomic batch of inserts and fill-in updates
+/** Lane 1: insert; a post we already have (same post_url) is left alone. */
+async function storeLane1(env: Env, source: SourceRow, leads: LeadInput[], result: IngestResult) {
+  const ts = now();
+  const stmts = leads.map((l) =>
+    env.DB.prepare(
+      `insert into leads (id, source_id, lane, status, ${COLUMNS.join(', ')}, created_at, updated_at)
+       values (?, ?, 1, 'new', ${COLUMNS.map(() => '?').join(', ')}, ?, ?)
+       on conflict(post_url) do nothing`,
+    ).bind(crypto.randomUUID(), source.id, ...values(l), ts, ts),
+  );
+  for (let i = 0; i < stmts.length; i += 100) {
+    for (const r of await env.DB.batch(stmts.slice(i, i + 100))) {
+      if (r.meta.changes > 0) result.inserted++;
+      else result.skipped.already_have++;
+    }
+  }
+}
+
+/** Lane 2: upsert on email or domain, filling gaps only. */
+async function storeLane2(env: Env, source: SourceRow, leads: LeadInput[], result: IngestResult) {
+  const existing = await findExisting(env.DB, leads);
   const stmts: D1PreparedStatement[] = [];
   const ts = now();
-  for (const l of fresh) {
+  for (const l of leads) {
     const id = (l.email && existing.byEmail.get(l.email)) || (l.domain && existing.byDomain.get(l.domain));
     const v = values(l);
     if (id) {
       // Fill gaps only: never overwrite what's there, never touch status.
       stmts.push(
-        env.DB.prepare(
-          `update leads set ${COLUMNS.map((c) => `${c} = coalesce(${c}, ?)`).join(', ')}, updated_at = ? where id = ?`,
-        ).bind(...v, ts, id),
+        env.DB.prepare(`update leads set ${COLUMNS.map((c) => `${c} = coalesce(${c}, ?)`).join(', ')}, updated_at = ? where id = ?`).bind(...v, ts, id),
       );
       result.updated++;
     } else {
       stmts.push(
         env.DB.prepare(
-          `insert into leads (id, source_id, status, ${COLUMNS.join(', ')}, created_at, updated_at)
-           values (?, ?, 'new', ${COLUMNS.map(() => '?').join(', ')}, ?, ?)
+          `insert into leads (id, source_id, lane, status, ${COLUMNS.join(', ')}, created_at, updated_at)
+           values (?, ?, 2, 'new', ${COLUMNS.map(() => '?').join(', ')}, ?, ?)
            on conflict(email) do nothing`,
         ).bind(crypto.randomUUID(), source.id, ...v, ts, ts),
       );
@@ -122,11 +173,11 @@ export async function ingest(env: Env, budget: Budget, payload: ApifyPayload, so
     }
   }
   for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
-  return result;
 }
 
 const COLUMNS = [
-  'company', 'domain', 'industry', 'location', 'timezone', 'contact_name', 'contact_title', 'email', 'linkedin_url',
+  'platform', 'author_handle', 'post_url', 'post_text',
+  'company', 'company_size', 'domain', 'industry', 'location', 'timezone', 'contact_name', 'contact_title', 'email', 'linkedin_url',
   'signal_type', 'job_title', 'job_summary', 'tech_stack', 'budget', 'job_url', 'job_posted_at',
 ] as const;
 
@@ -138,13 +189,23 @@ function values(l: LeadInput): (string | null)[] {
   });
 }
 
+function parseJson(s: string): Record<string, unknown> {
+  try {
+    const o = JSON.parse(s);
+    return o && typeof o === 'object' ? o : {};
+  } catch {
+    return {};
+  }
+}
+
 async function findSource(db: D1Database, sourceParam: string | null, actorId: string | undefined): Promise<SourceRow> {
+  const cols = 'id, lane, apify_actor, actor_input, active';
   let row: SourceRow | null = null;
   if (sourceParam) {
-    row = await db.prepare('select id, apify_actor, active from sources where id = ?').bind(sourceParam).first<SourceRow>();
+    row = await db.prepare(`select ${cols} from sources where id = ?`).bind(sourceParam).first<SourceRow>();
   } else if (actorId) {
     row = await db
-      .prepare("select id, apify_actor, active from sources where apify_actor = ? or replace(apify_actor, '/', '~') = ?")
+      .prepare(`select ${cols} from sources where apify_actor = ? or replace(apify_actor, '/', '~') = ?`)
       .bind(actorId, actorId)
       .first<SourceRow>();
   }
@@ -161,7 +222,7 @@ async function findExisting(db: D1Database, leads: LeadInput[]) {
     for (let i = 0; i < unique.length; i += 90) {
       const chunk = unique.slice(i, i + 90);
       const { results } = await db
-        .prepare(`select id, ${col} as v from leads where ${col} in (${chunk.map(() => '?').join(',')}) order by created_at`)
+        .prepare(`select id, ${col} as v from leads where lane = 2 and ${col} in (${chunk.map(() => '?').join(',')}) order by created_at`)
         .bind(...chunk)
         .all<{ id: string; v: string }>();
       for (const r of results) if (!into.has(r.v)) into.set(r.v, r.id);

@@ -1,14 +1,16 @@
 /**
- * enrich — cron. new -> enriched | dead.
- * Finds the decision-maker and work email with an Apify contact Actor, verifies
- * the email with a verifier Actor, then the AI labels market and company size.
+ * enrich — cron. new -> enriched, both lanes, 10 rows per tick in total.
+ *   Lane 1: the AI scores fit 0-100 and labels the market. Below FIT_THRESHOLD -> skipped.
+ *   Lane 2: finds the decision-maker and work email (findContact), verifies the
+ *           email with a verifier Actor, then the AI labels market and company size.
+ *           Unusable -> dead.
  */
-import { isTrue, num, type Env } from '../env';
-import { labelCompany } from '../lib/ai';
+import { batchSize, fitThreshold, isTrue, type Env } from '../env';
+import { labelCompany, scoreFit } from '../lib/ai';
 import { fillTemplate, runSync } from '../lib/apify';
 import { BudgetExhausted, type Budget } from '../lib/budget';
-import { domainOf, fail, kill, move, pick, suppressed, type Lead } from '../lib/db';
-import { cleanEmail, pick as field } from '../lib/sources/util';
+import { domainOf, fail, kill, move, pick, skip, suppressed, type Lead } from '../lib/db';
+import { cleanEmail, pick as field, normalizeSize } from '../lib/sources/util';
 
 export interface StageResult {
   picked: number;
@@ -16,17 +18,18 @@ export interface StageResult {
   dead: number;
   failed: number;
   deferred: number;
+  skipped?: number;
 }
 
 export async function enrich(env: Env, budget: Budget): Promise<StageResult> {
-  const leads = await pick(env.DB, 'new', num(env.BATCH_SIZE, 10));
-  const r: StageResult = { picked: leads.length, done: 0, dead: 0, failed: 0, deferred: 0 };
+  const leads = await pick(env.DB, 'new', batchSize(env));
+  const r: StageResult = { picked: leads.length, done: 0, dead: 0, failed: 0, deferred: 0, skipped: 0 };
 
   // Reserve outside calls up front, so no lead starts without enough budget to finish.
   const runnable: Lead[] = [];
   let reserved = 0;
   for (const lead of leads) {
-    const needed = (lead.email ? 0 : 1) + 1 + 1; // contact lookup, verify, AI label
+    const needed = lead.lane === 1 ? 1 : (lead.email ? 0 : 1) + 1 + 1; // lane 1: AI score. lane 2: contact lookup, verify, AI label
     if (reserved + needed > budget.remaining) {
       r.deferred++;
       continue;
@@ -38,8 +41,9 @@ export async function enrich(env: Env, budget: Budget): Promise<StageResult> {
   // A few at a time: Actor runs take a while, and this keeps Apify's concurrency sane.
   await pool(runnable, 5, async (lead) => {
     try {
-      const outcome = await enrichOne(env, budget, lead);
+      const outcome = lead.lane === 1 ? await enrichIntent(env, budget, lead) : await enrichCompany(env, budget, lead);
       if (outcome === 'done') r.done++;
+      else if (outcome === 'skipped') r.skipped!++;
       else r.dead++;
     } catch (e) {
       if (e instanceof BudgetExhausted) {
@@ -54,7 +58,35 @@ export async function enrich(env: Env, budget: Budget): Promise<StageResult> {
   return r;
 }
 
-async function enrichOne(env: Env, budget: Budget, lead: Lead): Promise<'done' | 'dead'> {
+// ---------------------------------------------------------------- lane 1
+
+async function enrichIntent(env: Env, budget: Budget, lead: Lead): Promise<'done' | 'skipped'> {
+  const { value: fit } = await scoreFit(env, budget, lead);
+  const threshold = fitThreshold(env);
+  const fields = { fit_score: fit.fit_score, market: fit.market };
+  if (fit.fit_score < threshold) {
+    await skip(env.DB, lead.id, 'new', `fit ${fit.fit_score} < ${threshold}: ${fit.reason}`, fields);
+    return 'skipped';
+  }
+  await move(env.DB, lead.id, 'new', 'enriched', fields);
+  return 'done';
+}
+
+// ---------------------------------------------------------------- lane 2
+
+/**
+ * The email-finder provider, behind one function: an Apify contact Actor
+ * (CONTACT_ACTOR), whose input template gets {{domain}}, {{company}}, {{email}}
+ * and {{name}} (the founder's name, when the source has it). Swap providers here.
+ */
+export async function findContact(env: Env, budget: Budget, lead: Lead): Promise<Contact | null> {
+  if (!lead.domain) return null;
+  const vars = { domain: lead.domain, company: lead.company, email: lead.email, name: lead.contact_name };
+  const items = await runSync(budget, env.APIFY_TOKEN, env.CONTACT_ACTOR, fillTemplate(env.CONTACT_ACTOR_INPUT || '{"domains":["{{domain}}"]}', vars));
+  return bestContact(items, lead.domain, lead.contact_name);
+}
+
+async function enrichCompany(env: Env, budget: Budget, lead: Lead): Promise<'done' | 'dead'> {
   const vars = { domain: lead.domain, company: lead.company, email: lead.email };
   let contact: Contact | null = lead.email
     ? { email: lead.email, name: lead.contact_name, title: lead.contact_title, linkedin: lead.linkedin_url, extra: {} }
@@ -63,8 +95,7 @@ async function enrichOne(env: Env, budget: Budget, lead: Lead): Promise<'done' |
   // 1. decision-maker + work email
   if (!contact) {
     if (!lead.domain) return dead(env, lead, 'no domain or email to search');
-    const items = await runSync(budget, env.APIFY_TOKEN, env.CONTACT_ACTOR, fillTemplate(env.CONTACT_ACTOR_INPUT || '{"domains":["{{domain}}"]}', vars));
-    contact = bestContact(items, lead.domain);
+    contact = await findContact(env, budget, lead);
     if (!contact) return dead(env, lead, 'no contact found');
   }
 
@@ -91,8 +122,8 @@ async function enrichOne(env: Env, budget: Budget, lead: Lead): Promise<'done' |
     linkedin_url: contact.linkedin ?? lead.linkedin_url,
     email_verified: verdict === 'valid' ? 1 : 0,
     market: label.market,
-    // A headcount from the contact Actor beats the AI's guess.
-    company_size: normalizeSize(field(contact.extra, 'companySize', 'company_size', 'employees', 'employeeCount')) ?? label.company_size,
+    // A headcount from the source or the contact Actor beats the AI's guess.
+    company_size: (lead.company_size as string | null) ?? normalizeSize(field(contact.extra, 'companySize', 'company_size', 'employees', 'employeeCount')) ?? label.company_size,
     industry: lead.industry ?? label.industry,
     timezone: lead.timezone ?? label.timezone,
   });
@@ -106,7 +137,7 @@ async function dead(env: Env, lead: Lead, reason: string): Promise<'dead'> {
 
 // ---------------------------------------------------------------- contact picking
 
-interface Contact {
+export interface Contact {
   email: string;
   name: string | null;
   title: string | null;
@@ -123,7 +154,11 @@ const TITLE_RANK: RegExp[] = [
 ];
 const GENERIC_INBOX = /^(info|hello|hi|contact|support|admin|sales|team|office|jobs|careers|hr|help|noreply|no-reply|billing|press|marketing)@/i;
 
-export function bestContact(items: unknown[], domain: string): Contact | null {
+/**
+ * The best person to email at `domain`. When the source already named someone
+ * (a YC founder), that person wins over title ranking.
+ */
+export function bestContact(items: unknown[], domain: string, preferName?: string | null): Contact | null {
   const candidates: (Contact & { rank: number })[] = [];
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue;
@@ -153,6 +188,8 @@ export function bestContact(items: unknown[], domain: string): Contact | null {
       });
     }
   }
+  const preferred = preferName?.trim().toLowerCase();
+  for (const c of candidates) if (preferred && c.name?.trim().toLowerCase() === preferred) c.rank = -1;
   candidates.sort((a, b) => a.rank - b.rank);
   const best = candidates[0];
   if (!best) return null;
@@ -186,18 +223,6 @@ export function verdictOf(items: unknown[], email: string): Verdict {
   if (['invalid', 'undeliverable', 'bad', 'disposable', 'spamtrap', 'rejected', 'bounce', 'doesnotexist'].includes(s)) return 'invalid';
   if (['catchall', 'acceptall', 'risky', 'unknown', 'accept', 'unverifiable', 'role'].includes(s)) return 'risky';
   return 'unknown';
-}
-
-function normalizeSize(v: string | null): string | null {
-  if (!v) return null;
-  const n = Number(String(v).replace(/[,+]/g, '').split(/[-–\s]/)[0]);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  if (n <= 10) return '1-10';
-  if (n <= 50) return '11-50';
-  if (n <= 200) return '51-200';
-  if (n <= 500) return '201-500';
-  if (n <= 1000) return '501-1000';
-  return '1000+';
 }
 
 /** Run `fn` over `items`, at most `limit` at a time. */

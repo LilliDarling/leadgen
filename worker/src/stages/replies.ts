@@ -1,8 +1,9 @@
 /**
- * replies — Smartlead webhook -> /replies.
+ * replies — Smartlead webhook -> /replies. Lane 2 only (lane 1 replies happen
+ * on X/Reddit/HN, and you mark them by hand).
  * Logs every event (sent, replied, bounced, unsubscribed) to events, deduped.
  * On a reply the AI sets category, temperature and a one-line summary, and
- * interested/hot replies are emailed to NOTIFY_EMAIL. Bounces and unsubscribes
+ * hot/warm replies ping Discord. Bounces and unsubscribes
  * go on the suppression list.
  *
  * The cron also runs `resortReplies`, which retries sorting for replies the AI
@@ -32,7 +33,7 @@ export async function handleWebhook(env: Env, budget: Budget, body: Record<strin
   }
   if (!ev) return { ok: true, result: 'ignored', type: String(body.event_type ?? '') };
 
-  const lead = await env.DB.prepare('select * from leads where email = ?').bind(ev.email).first<Lead>();
+  const lead = await env.DB.prepare('select * from leads where lane = 2 and email = ?').bind(ev.email).first<Lead>();
   const occurredAt = ev.occurredAt ?? now();
 
   // Smartlead may deliver the same webhook twice: dedupe on campaign + email +
@@ -113,7 +114,7 @@ async function apply(env: Env, budget: Budget, ev: SenderEvent, lead: Lead | nul
       }
       try {
         const { value } = await sortReply(env, budget, ev.replyText, lead);
-        await saveSort(env, lead, ev.email, value, ev.replyText);
+        await saveSort(env, budget, lead, ev.email, value, ev.replyText);
         return value;
       } catch (e) {
         // Leave reply_category empty; resortReplies picks it up on the next tick.
@@ -125,7 +126,7 @@ async function apply(env: Env, budget: Budget, ev: SenderEvent, lead: Lead | nul
   }
 }
 
-async function saveSort(env: Env, lead: Lead | null, email: string, s: ReplySort, replyText: string) {
+async function saveSort(env: Env, budget: Budget, lead: Lead | null, email: string, s: ReplySort, replyText: string) {
   const db = env.DB;
   const ts = now();
   if (lead) {
@@ -144,11 +145,12 @@ async function saveSort(env: Env, lead: Lead | null, email: string, s: ReplySort
     await suppressStmt(db, email, 'unsubscribed').run();
   }
 
-  if (s.category === 'interested' || s.temperature === 'hot') {
+  if (s.temperature === 'hot' || s.temperature === 'warm') {
     const who = [lead?.contact_name, lead?.contact_title, lead?.company].filter(Boolean).join(', ') || email;
     try {
       await notify(
         env,
+        budget,
         `[${s.temperature}] Reply from ${who}`,
         [
           `${s.summary}`,
@@ -175,7 +177,7 @@ async function saveSort(env: Env, lead: Lead | null, email: string, s: ReplySort
 export async function resortReplies(env: Env, budget: Budget, limit = 5): Promise<{ picked: number; sorted: number }> {
   const { results } = await env.DB
     .prepare(
-      `select * from leads where replied_at is not null and reply_category is null
+      `select * from leads where lane = 2 and replied_at is not null and reply_category is null
          and status not in ('bounced') and attempts < 3 and last_error like 'sort:%'
        order by replied_at limit ?`,
     )
@@ -183,7 +185,9 @@ export async function resortReplies(env: Env, budget: Budget, limit = 5): Promis
     .all<Lead>();
   let sorted = 0;
   for (const lead of results) {
-    if (!budget.has(1)) break;
+    // Two calls: the AI sort, and the Discord ping if it comes back hot or warm.
+    // With only one left the ping would fail after the sort is saved, and never be retried.
+    if (!budget.has(2)) break;
     const ev = await env.DB
       .prepare(`select data from events where lead_id = ? and type = 'replied' order by occurred_at desc limit 1`)
       .bind(lead.id)
@@ -195,7 +199,7 @@ export async function resortReplies(env: Env, budget: Budget, limit = 5): Promis
     }
     try {
       const { value } = await sortReply(env, budget, parsed.replyText, lead);
-      await saveSort(env, lead, parsed.email, value, parsed.replyText);
+      await saveSort(env, budget, lead, parsed.email, value, parsed.replyText);
       sorted++;
     } catch (e) {
       await env.DB.prepare('update leads set attempts = attempts + 1, last_error = ? where id = ?').bind(`sort: ${errorText(e)}`, lead.id).run();

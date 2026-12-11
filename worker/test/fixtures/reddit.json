@@ -1,0 +1,37 @@
+{
+  "_note": "Shapes follow the ownscraper/reddit-scraper README field table. Not yet checked against a real run: compare with one item from your dataset.",
+  "items": [
+    {
+      "type": "post", "id": "1hx001", "url": "https://www.reddit.com/r/forhire/comments/1hx001/hiring_nextjs_developer/",
+      "title": "[Hiring] Next.js developer to finish our booking site",
+      "text": "We have a half-built Next.js + Supabase booking site and need someone to finish payments and the admin panel. Paid, fixed price, ~$4k.",
+      "subreddit": "forhire", "author": "clinic_owner", "authorId": "t2_abc", "createdAt": "2026-12-10T09:15:00.000Z",
+      "score": 3, "numComments": 1, "parentId": null, "postId": null, "postUrl": null
+    },
+    {
+      "type": "comment", "id": "m9c001", "url": "https://www.reddit.com/r/forhire/comments/1hx001/x/m9c001/",
+      "title": null, "text": "I can help with this, check your DMs", "subreddit": null, "author": "dev_offering",
+      "createdAt": "2026-12-10T10:00:00.000Z", "parentId": null, "postId": "1hx001", "postUrl": "https://www.reddit.com/r/forhire/comments/1hx001/"
+    },
+    {
+      "type": "post", "id": "1hx002", "url": "https://www.reddit.com/r/forhire/comments/1hx002/for_hire/",
+      "title": "[For Hire] Full-stack developer, 8 years, React/Node", "text": "Need a developer? I'm available.",
+      "subreddit": "forhire", "author": "dev_for_hire", "createdAt": "2026-12-10T11:00:00.000Z"
+    },
+    {
+      "type": "post", "id": "1hx003", "url": "https://www.reddit.com/r/startups/comments/1hx003/x/",
+      "title": "Need a developer for our MVP", "text": "Details inside", "subreddit": "startups",
+      "author": "[deleted]", "createdAt": "2026-12-10T12:00:00.000Z"
+    },
+    {
+      "type": "post", "id": "1hx004", "url": "https://www.reddit.com/r/forhire/comments/1hx004/x/",
+      "title": "[Hiring] White label developers", "text": "Our agency is looking for white label React developers for client work.",
+      "subreddit": "forhire", "author": "agency_owner", "createdAt": "2026-12-10T13:00:00.000Z"
+    },
+    {
+      "type": "post", "id": "1hx005", "url": "https://www.reddit.com/r/startups/comments/1hx005/x/",
+      "title": "Need a developer for my marketplace idea", "text": "Unpaid at first, revenue share only once we launch.",
+      "subreddit": "startups", "author": "dreamer", "createdAt": "2026-12-10T14:00:00.000Z"
+    }
+  ]
+}

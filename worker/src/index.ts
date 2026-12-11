@@ -1,9 +1,11 @@
 /**
- * Lead gen pipeline Worker.
- *   fetch():     POST /ingest   (Apify webhook)
- *                POST /replies  (Smartlead webhook)
- *                POST /run      (run the cron stages now, for testing)
- *   scheduled(): enrich -> personalize -> push, plus a retry of unsorted replies
+ * Lead gen pipeline Worker: two lanes sharing one leads table.
+ *   fetch():     POST /ingest   (Apify webhook)                      WEBHOOK_SECRET
+ *                POST /replies  (Smartlead webhook)                  WEBHOOK_SECRET
+ *                POST /run      (run the cron now; ?daily=1 for the daily one)  WEBHOOK_SECRET
+ *                GET|POST /mark (signed links from the Discord digest)          HMAC (MARK_SECRET)
+ *   scheduled(): DAILY_CRON      HN pull, then the lane 1 digest
+ *                any other cron  enrich -> personalize -> push, plus a retry of unsorted replies
  *
  * Webhooks authenticate with WEBHOOK_SECRET, sent as ?secret=... (Smartlead
  * can't add headers) or an X-Webhook-Secret header.
@@ -12,17 +14,33 @@ import type { Env } from './env';
 import { Budget } from './lib/budget';
 import { errorText } from './lib/db';
 import { timingSafeEqual, verifySignature } from './lib/sender';
+import { digest, handleMark } from './stages/digest';
 import { enrich } from './stages/enrich';
-import { ingest, IngestError } from './stages/ingest';
+import { ingest, IngestError, pullHn } from './stages/ingest';
 import { personalize } from './stages/personalize';
 import { push } from './stages/push';
 import { handleWebhook, resortReplies } from './stages/replies';
+
+/**
+ * Must match the second cron in wrangler.toml. Only this cron runs the daily
+ * jobs; any other (the 15-minute one, or wrangler dev's /__scheduled with no
+ * cron) runs the normal tick, which is safe to run at any time.
+ */
+export const DAILY_CRON = '0 14 * * *';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname === '/mark' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        return await handleMark(env, req);
+      } catch (e) {
+        console.error(`[/mark] ${errorText(e)}`);
+        return new Response('error', { status: 500 });
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/') return json({ ok: true, service: 'leadgen' });
     if (req.method !== 'POST') return json({ error: 'not found' }, 404);
     if (!['/ingest', '/replies', '/run'].includes(url.pathname)) return json({ error: 'not found' }, 404);
@@ -58,7 +76,7 @@ export default {
           return out.ok ? json(out) : json({ error: out.error }, out.status);
         }
         case '/run':
-          return json(await runPipeline(env, budget));
+          return json(['1', 'true'].includes(url.searchParams.get('daily') ?? '') ? await runDaily(env, budget) : await runPipeline(env, budget));
       }
     } catch (e) {
       const status = e instanceof IngestError ? e.status : 500;
@@ -68,24 +86,17 @@ export default {
     return json({ error: 'not found' }, 404);
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runPipeline(env, new Budget()).then((r) => console.log(`[cron] ${JSON.stringify(r)}`)));
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const daily = controller.cron === DAILY_CRON;
+    const run = daily ? runDaily(env, new Budget()) : runPipeline(env, new Budget());
+    ctx.waitUntil(run.then((r) => console.log(`[cron${daily ? ' daily' : ''}] ${JSON.stringify(r)}`)));
   },
 } satisfies ExportedHandler<Env>;
 
-/**
- * Run the cron stages in order. Each is isolated: one failing doesn't stop the
- * others, and any row that fails is retried on the next tick.
- */
-export async function runPipeline(env: Env, budget: Budget) {
-  const stages = {
-    enrich: () => enrich(env, budget),
-    personalize: () => personalize(env, budget),
-    push: () => push(env, budget),
-    resort: () => resortReplies(env, budget),
-  };
+/** Run named jobs in order, each isolated: one failing doesn't stop the rest. */
+async function runAll(budget: Budget, jobs: Record<string, () => Promise<unknown>>) {
   const out: Record<string, unknown> = {};
-  for (const [name, run] of Object.entries(stages)) {
+  for (const [name, run] of Object.entries(jobs)) {
     try {
       out[name] = await run();
     } catch (e) {
@@ -95,4 +106,22 @@ export async function runPipeline(env: Env, budget: Budget) {
   }
   out.outside_calls_left = budget.remaining;
   return out;
+}
+
+/** Every 15 minutes: the stages in order, 10 rows each. A failed row is retried next tick. */
+export function runPipeline(env: Env, budget: Budget) {
+  return runAll(budget, {
+    enrich: () => enrich(env, budget),
+    personalize: () => personalize(env, budget),
+    push: () => push(env, budget),
+    resort: () => resortReplies(env, budget),
+  });
+}
+
+/** Once a day: the HN freelancer thread, then the lane 1 digest to Discord. */
+export function runDaily(env: Env, budget: Budget) {
+  return runAll(budget, {
+    hn: () => pullHn(env, budget),
+    digest: () => digest(env, budget),
+  });
 }

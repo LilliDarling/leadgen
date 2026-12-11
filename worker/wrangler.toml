@@ -4,7 +4,10 @@ compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-crons = ["*/15 * * * *"]
+# 1st: every 15 minutes, the stages.
+# 2nd: daily at 14:00 UTC, the HN pull and the lane 1 Discord digest
+#      (must match DAILY_CRON in src/index.ts).
+crons = ["*/15 * * * *", "0 14 * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -18,19 +21,15 @@ binding = "AI"
 [observability]
 enabled = true
 
-# Notification email for interested replies (optional). Needs Cloudflare Email
-# Routing on a domain you control, with NOTIFY_EMAIL as a verified destination.
-# Without it, notifications go to the Worker logs only.
-# [[send_email]]
-# name = "NOTIFY"
-
 # Non-secret settings. Secrets (APIFY_TOKEN, GROQ_API_KEY, SMARTLEAD_API_KEY,
-# SMARTLEAD_CAMPAIGN_ID, WEBHOOK_SECRET, REQUIRE_APPROVAL, NOTIFY_EMAIL) are set
-# with `wrangler secret put` and must not be repeated here.
+# SMARTLEAD_CAMPAIGN_ID, WEBHOOK_SECRET, MARK_SECRET, DISCORD_WEBHOOK_URL,
+# REQUIRE_APPROVAL, FIT_THRESHOLD, PUBLIC_URL) are set with `wrangler secret put`
+# (or `npm run setup`) and must not be repeated here.
 [vars]
+# Rows each stage handles per run (free plan: 50 outside calls, 10 ms CPU).
 BATCH_SIZE = "10"
 # Apify Actor that finds the decision-maker + work email for a domain.
-# Input is a JSON template; {{domain}}, {{company}}, {{email}} are filled in.
+# Input is a JSON template; {{domain}}, {{company}}, {{email}}, {{name}} are filled in.
 CONTACT_ACTOR = "CHANGE_ME~contact-finder"
 CONTACT_ACTOR_INPUT = '{"domains":["{{domain}}"],"maxResults":5}'
 # Apify Actor that verifies an email address.

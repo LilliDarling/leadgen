@@ -185,7 +185,9 @@ export async function resortReplies(env: Env, budget: Budget, limit = 5): Promis
     .all<Lead>();
   let sorted = 0;
   for (const lead of results) {
-    if (!budget.has(1)) break;
+    // Two calls: the AI sort, and the Discord ping if it comes back hot or warm.
+    // With only one left the ping would fail after the sort is saved, and never be retried.
+    if (!budget.has(2)) break;
     const ev = await env.DB
       .prepare(`select data from events where lead_id = ? and type = 'replied' order by occurred_at desc limit 1`)
       .bind(lead.id)

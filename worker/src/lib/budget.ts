@@ -15,7 +15,7 @@ const ALLOWED: RegExp[] = [
   /^https:\/\/api\.groq\.com\//,
   /^https:\/\/server\.smartlead\.ai\//,
   /^https:\/\/hn\.algolia\.com\/api\/v1\/search(_by_date)?\?/, // read-only search
-  /^https:\/\/(discord\.com|discordapp\.com|ptb\.discord\.com|canary\.discord\.com)\/api\/webhooks\//,
+  /^https:\/\/(discord\.com|discordapp\.com|ptb\.discord\.com|canary\.discord\.com)\/api\/(v\d+\/)?webhooks\//,
 ];
 
 export const isAllowedUrl = (url: string) => ALLOWED.some((re) => re.test(url));
@@ -47,8 +47,16 @@ export class BudgetExhausted extends Error {
   }
 }
 
+/**
+ * Names only the host: a URL's path can be a secret (a Discord webhook path is
+ * its token), and this message ends up in leads.last_error and the logs.
+ */
 export class ForbiddenHost extends Error {
   constructor(url: string) {
-    super(`outside call to a host that is not allowed: ${url.split('?')[0]}`);
+    let host = 'an invalid URL';
+    try {
+      host = new URL(url).host;
+    } catch {}
+    super(`outside call to a URL that is not allowed, on ${host}`);
   }
 }

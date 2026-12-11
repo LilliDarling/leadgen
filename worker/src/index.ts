@@ -4,8 +4,8 @@
  *                POST /replies  (Smartlead webhook)                  WEBHOOK_SECRET
  *                POST /run      (run the cron now; ?daily=1 for the daily one)  WEBHOOK_SECRET
  *                GET|POST /mark (signed links from the Discord digest)          HMAC (MARK_SECRET)
- *   scheduled(): "*\/15 * * * *"  enrich -> personalize -> push, plus a retry of unsorted replies
- *                daily           HN pull, then the lane 1 digest
+ *   scheduled(): DAILY_CRON      HN pull, then the lane 1 digest
+ *                any other cron  enrich -> personalize -> push, plus a retry of unsorted replies
  *
  * Webhooks authenticate with WEBHOOK_SECRET, sent as ?secret=... (Smartlead
  * can't add headers) or an X-Webhook-Secret header.
@@ -21,8 +21,12 @@ import { personalize } from './stages/personalize';
 import { push } from './stages/push';
 import { handleWebhook, resortReplies } from './stages/replies';
 
-/** Must match the first cron in wrangler.toml. Any other cron runs the daily jobs. */
-export const TICK_CRON = '*/15 * * * *';
+/**
+ * Must match the second cron in wrangler.toml. Only this cron runs the daily
+ * jobs; any other (the 15-minute one, or wrangler dev's /__scheduled with no
+ * cron) runs the normal tick, which is safe to run at any time.
+ */
+export const DAILY_CRON = '0 14 * * *';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
@@ -72,7 +76,7 @@ export default {
           return out.ok ? json(out) : json({ error: out.error }, out.status);
         }
         case '/run':
-          return json(url.searchParams.get('daily') ? await runDaily(env, budget) : await runPipeline(env, budget));
+          return json(['1', 'true'].includes(url.searchParams.get('daily') ?? '') ? await runDaily(env, budget) : await runPipeline(env, budget));
       }
     } catch (e) {
       const status = e instanceof IngestError ? e.status : 500;
@@ -83,7 +87,7 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const daily = controller.cron !== TICK_CRON;
+    const daily = controller.cron === DAILY_CRON;
     const run = daily ? runDaily(env, new Budget()) : runPipeline(env, new Budget());
     ctx.waitUntil(run.then((r) => console.log(`[cron${daily ? ' daily' : ''}] ${JSON.stringify(r)}`)));
   },

@@ -13,6 +13,7 @@ import type { Budget } from '../lib/budget';
 import { handleKey, now, suppressed, type Lane } from '../lib/db';
 import { mappers, type LeadInput, type Mapper } from '../lib/sources';
 import { findThread, threadComments } from '../lib/sources/hn';
+import { safeUrl } from '../lib/sources/util';
 
 export interface IngestResult {
   source: string;
@@ -100,6 +101,9 @@ async function store(env: Env, source: SourceRow, mapper: Mapper, items: unknown
       continue;
     }
     lead.platform ??= source.id;
+    // Scraped links are shown as links (digest, /mark): http(s) only.
+    lead.post_url = safeUrl(lead.post_url);
+    lead.job_url = safeUrl(lead.job_url);
     lead.email = lead.email?.toLowerCase() || null;
     lead.domain = lead.domain?.toLowerCase() || null;
     const keys = (source.lane === 1 ? [lead.post_url && `u:${lead.post_url}`] : [lead.email && `e:${lead.email}`, lead.domain && `d:${lead.domain}`]).filter(Boolean) as string[];

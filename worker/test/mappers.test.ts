@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { map as hn } from '../src/lib/sources/hn';
 import { map as reddit } from '../src/lib/sources/reddit';
-import { htmlText, skipReason } from '../src/lib/sources/util';
+import { htmlText, safeUrl, skipReason } from '../src/lib/sources/util';
 import { map as x } from '../src/lib/sources/x';
 import { map as yc } from '../src/lib/sources/yc';
 import hnFx from './fixtures/hn.json';
@@ -133,5 +133,32 @@ describe('skip rules and html', () => {
 
   it('decodes entities once (no double decoding)', () => {
     expect(htmlText('a &amp;lt; b &#x2F; c<p>d')).toBe('a &lt; b / c\n\nd');
+  });
+});
+
+describe('recruiter rule needs recruiter context', () => {
+  it('keeps founders who are recruiting, building staffing products, or say "no recruiters"', () => {
+    expect(skipReason("We're recruiting a freelance React dev for our staffing app, paid $80/h")).toBeNull();
+    expect(skipReason('No recruiters or agencies please. Need a Rails dev for a paid 3-month project.')).toBeNull();
+    expect(skipReason('Recruiters and agencies need not apply. Paid contract, Django.')).toBeNull();
+    expect(skipReason('Paid Django contract. No recruiting agencies or staffing firms, please.')).toBeNull();
+    expect(skipReason('Our law firm needs a developer to fix our client portal, paid')).toBeNull();
+  });
+
+  it('still skips recruiters, staffing firms and agencies', () => {
+    expect(skipReason("I'm a tech recruiter looking for a senior Go developer")).toBe('recruiter or agency');
+    expect(skipReason('Staffing agency seeking React contractors')).toBe('recruiter or agency');
+    expect(skipReason('Staffing agencies welcome to send React contractors')).toBe('recruiter or agency');
+    expect(skipReason('Our agency is hiring freelance devs')).toBe('recruiter or agency');
+    expect(skipReason('Hiring a Node dev on behalf of a client')).toBe('recruiter or agency');
+  });
+});
+
+describe('safeUrl', () => {
+  it('keeps http(s) only', () => {
+    expect(safeUrl('https://x.com/a/status/1')).toBe('https://x.com/a/status/1');
+    expect(safeUrl('javascript:alert(1)')).toBeNull();
+    expect(safeUrl('data:text/html,hi')).toBeNull();
+    expect(safeUrl('/r/forhire/1')).toBeNull();
   });
 });

@@ -291,3 +291,91 @@ describe('10 rows per stage per tick', () => {
     expect(await push(env, new Budget())).toMatchObject({ picked: 10, queued: 10 });
   });
 });
+
+// ------------------------------------------------------------------ review fixes
+
+describe('review fixes', () => {
+  it('ingest drops lane 1 posts whose link is not http(s)', async () => {
+    const bad = { ...xFx.items[0], url: 'javascript:alert(document.cookie)', id: '9' };
+    mockFetch([/datasets/, () => [bad]]);
+    const { env } = testEnv();
+    expect(await ingest(env, new Budget(), { resource: { defaultDatasetId: 'd' } }, 'x')).toMatchObject({ inserted: 0, skipped: { unmapped: 1 } });
+  });
+
+  it('digest escapes markdown in post text, so a post cannot add links', async () => {
+    await lane1({ status: 'drafted', reply_draft: REPLY, post_text: 'Hiring! [I posted it](https://evil.example/x) **now**' });
+    const calls = mockFetch([/discord\.com/, () => ({ id: 'm' })]);
+    const { env } = testEnv({ DISCORD_WEBHOOK_URL: DISCORD });
+    await digest(env, new Budget());
+    const d = calls[0].body.embeds[0].description as string;
+    expect(d).toContain('\\[I posted it\\]\\(https://evil.example/x\\) \\*\\*now\\*\\*');
+    expect(d).not.toContain('](https://evil.example');
+  });
+
+  it('a draft Discord refuses is retried alone, so the others are still listed; it counts a failure', async () => {
+    const good = await lane1({ status: 'drafted', reply_draft: REPLY });
+    const bad = await lane1({ status: 'drafted', reply_draft: 'BAD DRAFT that Discord refuses here' });
+    const calls = mockFetch([/discord\.com/, (c) =>
+      JSON.stringify(c.body).includes('BAD DRAFT') ? new Response('{"message": "Invalid Form Body"}', { status: 400 }) : { id: 'm' }]);
+    const { env } = testEnv({ DISCORD_WEBHOOK_URL: DISCORD });
+
+    expect(await digest(env, new Budget())).toMatchObject({ picked: 2, listed: 1, rejected: 1, messages: 1 });
+    expect(calls).toHaveLength(3); // both together, then each alone
+    expect(await getLead(good)).toMatchObject({ status: 'listed' });
+    const b = await getLead(bad);
+    expect(b).toMatchObject({ status: 'drafted', attempts: 1 });
+    expect(b!.last_error).toContain('discord HTTP 400');
+    // The header goes on the first message that went through, and claims no count.
+    const sent = calls.filter((c) => !JSON.stringify(c.body).includes('BAD DRAFT'));
+    expect(sent[0].body.content).toBe('**Lane 1 digest:** drafts to post by hand.');
+  });
+
+  it('a rate limit (429) is an outage, not a bad draft: nothing is counted', async () => {
+    const id = await lane1({ status: 'drafted', reply_draft: REPLY });
+    mockFetch([/discord\.com/, () => new Response('slow down', { status: 429 })]);
+    const { env } = testEnv({ DISCORD_WEBHOOK_URL: DISCORD });
+    expect(await digest(env, new Budget())).toMatchObject({ listed: 0, rejected: 0 });
+    expect(await getLead(id)).toMatchObject({ status: 'drafted', attempts: 0 });
+  });
+
+  it('resort only sorts a reply when it can also ping Discord', async () => {
+    const id = await insertLead({ status: 'replied', email: 'jo@acme.io', company: 'Acme', replied_at: '2026-12-03T15:00:00.000Z', attempts: 1, last_error: 'sort: groq down' });
+    await baseEnv.DB.prepare("insert into events (lead_id, type, occurred_at, data) values (?, 'replied', '2026-12-03T15:00:00.000Z', ?)")
+      .bind(id, JSON.stringify({ event_type: 'EMAIL_REPLY', to_email: 'jo@acme.io', reply_message: { text: 'Yes, call Thursday?' } })).run();
+    const calls = mockFetch(
+      [/groq/, () => groqSays({ category: 'interested', temperature: 'hot', summary: 'Wants a call' })],
+      [/discord\.com/, () => ({ id: 'm' })],
+    );
+    const { resortReplies } = await import('../src/stages/replies');
+    const env = { ...baseEnv, DISCORD_WEBHOOK_URL: DISCORD };
+
+    expect(await resortReplies(env, new Budget(1))).toEqual({ picked: 1, sorted: 0 });
+    expect(calls).toHaveLength(0);
+    expect((await getLead(id))!.reply_category).toBeNull();
+
+    expect(await resortReplies(env, new Budget(2))).toEqual({ picked: 1, sorted: 1 });
+    expect(calls.map((c) => new URL(c.url).host)).toEqual(['api.groq.com', 'discord.com']);
+  });
+
+  it('push never asks Smartlead for more than 400 leads, whatever BATCH_SIZE says', async () => {
+    const stmts = [];
+    for (let i = 0; i < 401; i++) {
+      stmts.push(baseEnv.DB.prepare("insert into leads (id, status, email, opener) values (?, 'approved', ?, 'hi there')").bind(`b${i}`, `p${i}@co${i}.com`));
+    }
+    await baseEnv.DB.batch(stmts);
+    const calls = mockFetch([/smartlead/, () => ({ ok: true, upload_count: 400 })]);
+    const { env } = testEnv({ BATCH_SIZE: '500' });
+    expect(await push(env, new Budget())).toMatchObject({ picked: 400, queued: 400 });
+    expect(calls[0].body.lead_list).toHaveLength(400);
+  });
+
+  it('a YC opener may use the short company name', async () => {
+    const { validateYcOpener, coreName } = await import('../src/lib/ai');
+    expect(coreName('Pylon Labs, Inc.')).toBe('pylon');
+    expect(coreName('Acme.dev')).toBe('acme');
+    expect(coreName('The Browser Company')).toBe('browser');
+    const opener = 'Pylon turning support threads in Slack into a real ticket queue is a sharp wedge. Keeping two-way sync honest is the hard part.';
+    expect(validateYcOpener({ opener }, 'Pylon Labs, Inc.')).toBe(opener);
+    expect(() => validateYcOpener({ opener }, 'Quillstack')).toThrow('does not name Quillstack');
+  });
+});

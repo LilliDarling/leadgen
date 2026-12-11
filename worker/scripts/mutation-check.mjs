@@ -56,8 +56,8 @@ const MUTATIONS = [
   ['mark: posted_at set', 'src/stages/digest.ts', "'listed', 'posted', { posted_at: now() }", "'listed', 'posted', {}", 'test/mark.test.ts',
     [['migrations/0003_two_lanes.sql', "posted_at   = case when new.status = 'posted'   then coalesce(new.posted_at,   strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) else new.posted_at end,", 'posted_at = new.posted_at,']]],
   // push + replies
-  ['push: lane 2 only', 'src/stages/push.ts', "pick(env.DB, 'approved', batchSize(env), 2)", "pick(env.DB, 'approved', batchSize(env))", 'test/lanes.test.ts'],
-  ['push: 10 rows per tick', 'src/stages/push.ts', "pick(env.DB, 'approved', batchSize(env), 2)", "pick(env.DB, 'approved', 400, 2)", 'test/lanes.test.ts'],
+  ['push: lane 2 only', 'src/stages/push.ts', 'MAX_LEADS_PER_REQUEST), 2);', 'MAX_LEADS_PER_REQUEST));', 'test/lanes.test.ts'],
+  ['push: 10 rows per tick', 'src/stages/push.ts', 'Math.min(batchSize(env), MAX_LEADS_PER_REQUEST)', 'MAX_LEADS_PER_REQUEST', 'test/lanes.test.ts'],
   ['replies: lane 2 only', 'src/stages/replies.ts', "'select * from leads where lane = 2 and email = ?'", "'select * from leads where email = ?'", 'test/lanes.test.ts'],
   ['replies: warm pings Discord', 'src/stages/replies.ts', "if (s.temperature === 'hot' || s.temperature === 'warm') {", "if (s.temperature === 'hot') {", 'test/lanes.test.ts'],
   // AI
@@ -77,6 +77,23 @@ const MUTATIONS = [
   ['events: lane in status events', 'migrations/0003_two_lanes.sql', "'lane', new.lane, ", '', 'test/migration.test.ts'],
   ['reports: reached = coalesce(posted_at, first_sent_at)', 'migrations/0003_two_lanes.sql',
     "as dead,\n  sum(coalesce(posted_at, first_sent_at) is not null)", "as dead,\n  sum(first_sent_at is not null)", 'test/migration.test.ts'],
+  // fixes from the PR review
+  ['review S1: no URL path in ForbiddenHost', 'src/lib/budget.ts', 'is not allowed, on ${host}`);', 'is not allowed: ${url}`);', 'test/guard.test.ts'],
+  ['review B7: versioned Discord webhooks', 'src/lib/budget.ts', '\\/api\\/(v\\d+\\/)?webhooks\\/', '\\/api\\/webhooks\\/', 'test/guard.test.ts'],
+  ['review S2: http(s) post_url at ingest', 'src/stages/ingest.ts', 'lead.post_url = safeUrl(lead.post_url);', '', 'test/lanes.test.ts'],
+  ['review S2: /mark links http(s) only', 'src/stages/digest.ts', '${safeUrl(lead.post_url) ? `<a href', '${true ? `<a href', 'test/mark.test.ts',
+    [['src/stages/digest.ts', '<a href="${esc(safeUrl(lead.post_url))}"', '<a href="${esc(lead.post_url)}"']]],
+  ['review S2: /mark CSP', 'src/stages/digest.ts', "'Content-Security-Policy':", "'X-Unused':", 'test/mark.test.ts'],
+  ['review S3: markdown escaped in digest', 'src/stages/digest.ts', 'const quote = escapeMarkdown(', 'const quote = (', 'test/lanes.test.ts'],
+  ['review B1: resort needs budget for the ping', 'src/stages/replies.ts', 'if (!budget.has(2)) break;', 'if (!budget.has(1)) break;', 'test/lanes.test.ts'],
+  ['review B2: refused drafts retried alone', 'src/stages/digest.ts', 'if (e instanceof DiscordError && e.rejected) {', 'if (false) {', 'test/lanes.test.ts'],
+  ['review B2: 429 is an outage', 'src/lib/notify.ts', ' && this.status !== 429;', ';', 'test/lanes.test.ts'],
+  ['review B3: push capped at 400', 'src/stages/push.ts', 'Math.min(batchSize(env), MAX_LEADS_PER_REQUEST)', 'batchSize(env)', 'test/lanes.test.ts'],
+  ['review B4: YC short name', 'src/lib/ai.ts', 'const name = company?.trim() ? coreName(company) : null;', 'const name = company?.trim().toLowerCase() || null;', 'test/lanes.test.ts'],
+  ['review B5: only the daily cron runs daily jobs', 'src/index.ts', 'const daily = controller.cron === DAILY_CRON;', "const daily = controller.cron !== '*/15 * * * *';", 'test/routes.test.ts'],
+  ['review B6: /run?daily=0', 'src/index.ts', "['1', 'true'].includes(url.searchParams.get('daily') ?? '')", "url.searchParams.get('daily')", 'test/routes.test.ts'],
+  ['review B8: "no recruiters" is not a recruiter', 'src/lib/sources/util.ts', 'const t = text.replace(NEGATED, \' \');', 'const t = text;', 'test/mappers.test.ts'],
+  ['review B9: header on the first sent message', 'src/stages/digest.ts', 'content: headerSent ? undefined :', 'content: i > 0 ? undefined :', 'test/lanes.test.ts'],
 ];
 
 const filter = process.argv[2];

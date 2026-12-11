@@ -124,9 +124,9 @@ q "select lane, status, last_error, count(*) from leads group by 1, 2, 3"
 
 In the reports, **reached** means we posted a reply (lane 1, `posted_at`) or the first email went out (lane 2, `first_sent_at`), and the reply rate is replies over reached.
 
-To run a cron tick now instead of waiting, use `curl -X POST "https://<worker>/run?secret=<WEBHOOK_SECRET>"`. Add `&daily=1` for the HN pull and digest. Locally, use `npm run dev` and then `curl "http://localhost:8787/__scheduled"`. `npm run dev` needs `wrangler login`, because the AI binding always runs on Cloudflare. To run without logging in, use `npm run dev:local` (with a local D1 from `npm run db:migrate:local`). Everything works except Workers AI, so with no `GROQ_API_KEY` the AI calls fail and are retried, as they would be in production.
+To run a cron tick now instead of waiting, use `curl -X POST "https://<worker>/run?secret=<WEBHOOK_SECRET>"`. Add `&daily=1` for the HN pull and digest. Locally, use `npm run dev` and then `curl "http://localhost:8787/__scheduled"` for a tick, or `curl "http://localhost:8787/__scheduled?cron=0+14+*+*+*"` for the daily jobs. `npm run dev` needs `wrangler login`, because the AI binding always runs on Cloudflare. To run without logging in, use `npm run dev:local` (with a local D1 from `npm run db:migrate:local`). Everything works except Workers AI, so with no `GROQ_API_KEY` the AI calls fail and are retried, as they would be in production.
 
-To get past the lane 2 approval step, set `REQUIRE_APPROVAL` to `false`. Lane 2 drafts then go straight to `approved`. Lane 1 drafts always wait for you.
+To get past the lane 2 approval step, set `REQUIRE_APPROVAL` to `false`. Lane 2 drafts then go straight to `approved`. Lane 1 drafts always wait for you. Keep approval on until you have read a good number of openers: the prompts include text from the companies themselves (YC descriptions, job posts), so a description written to steer the AI could change what an auto-approved email says. The checks block links, brackets and placeholders, not wording.
 
 ## Guardrails built in
 

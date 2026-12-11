@@ -4,8 +4,9 @@ compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-# 1st: every 15 minutes, the stages (must match TICK_CRON in src/index.ts).
-# 2nd: daily at 14:00 UTC, the HN pull and the lane 1 Discord digest.
+# 1st: every 15 minutes, the stages.
+# 2nd: daily at 14:00 UTC, the HN pull and the lane 1 Discord digest
+#      (must match DAILY_CRON in src/index.ts).
 crons = ["*/15 * * * *", "0 14 * * *"]
 
 [[d1_databases]]

@@ -11,15 +11,18 @@
  */
 import { batchSize, type Env } from '../env';
 import type { Budget } from '../lib/budget';
-import { errorText, move, moveStmt, now, pick, skip, type Lead } from '../lib/db';
+import { errorText, fail, move, moveStmt, now, pick, skip, type Lead } from '../lib/db';
 import { markUrl, verifyMark, type MarkAction } from '../lib/mark';
-import { DISCORD_EMBED_CHARS_MAX, DISCORD_EMBEDS_MAX, postDiscord, type DiscordEmbed } from '../lib/notify';
+import { DISCORD_EMBED_CHARS_MAX, DISCORD_EMBEDS_MAX, DiscordError, postDiscord, type DiscordEmbed } from '../lib/notify';
+import { safeUrl } from '../lib/sources/util';
 
 export interface DigestResult {
   picked: number;
   listed: number;
   messages: number;
   deferred: number;
+  /** Drafts Discord refused even on their own: attempts + 1, dead after 3. */
+  rejected: number;
   error?: string;
 }
 
@@ -27,10 +30,10 @@ const PLATFORM: Record<string, string> = { x: 'X', reddit: 'Reddit', hn: 'Hacker
 
 export async function digest(env: Env, budget: Budget, nowSecs = Math.floor(Date.now() / 1000)): Promise<DigestResult> {
   const missing = (['DISCORD_WEBHOOK_URL', 'MARK_SECRET', 'PUBLIC_URL'] as const).filter((k) => !env[k]);
-  if (missing.length) return { picked: 0, listed: 0, messages: 0, deferred: 0, error: `not set: ${missing.join(', ')}` };
+  if (missing.length) return { picked: 0, listed: 0, messages: 0, deferred: 0, rejected: 0, error: `not set: ${missing.join(', ')}` };
 
   const leads = await pick(env.DB, 'drafted', batchSize(env), 1);
-  const r: DigestResult = { picked: leads.length, listed: 0, messages: 0, deferred: 0 };
+  const r: DigestResult = { picked: leads.length, listed: 0, messages: 0, deferred: 0, rejected: 0 };
   if (!leads.length) return r;
 
   const entries: { lead: Lead; embed: DiscordEmbed; size: number }[] = [];
@@ -47,24 +50,39 @@ export async function digest(env: Env, budget: Budget, nowSecs = Math.floor(Date
     else chunks.push([e]);
   }
 
-  for (const [i, chunk] of chunks.entries()) {
+  // A message Discord refuses (4xx) is split and each draft sent on its own, so
+  // one bad draft can't hold back the others; that draft then counts a failure.
+  // An outage (5xx, 429, network) counts nothing: the drafts go out next time.
+  let headerSent = false;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
     if (!budget.has(1)) {
       r.deferred += chunk.length;
       continue;
     }
     try {
       await postDiscord(env, budget, {
-        content: i === 0 ? `**Lane 1 digest:** ${leads.length} draft${leads.length === 1 ? '' : 's'} to post by hand.` : undefined,
+        content: headerSent ? undefined : '**Lane 1 digest:** drafts to post by hand.',
         embeds: chunk.map((c) => c.embed),
       });
     } catch (e) {
-      // Discord being down isn't any lead's fault: no attempt is counted, they go out tomorrow.
+      if (e instanceof DiscordError && e.rejected) {
+        if (chunk.length > 1) {
+          chunks.push(...chunk.map((c) => [c]));
+        } else {
+          console.warn(`[digest] Discord refused lead ${chunk[0].lead.id}: ${errorText(e)}`);
+          await fail(env.DB, chunk[0].lead.id, 'drafted', `digest: ${errorText(e)}`);
+          r.rejected++;
+        }
+        continue;
+      }
       r.error = errorText(e);
       console.warn(`[digest] ${r.error}`);
       const ts = now();
       await env.DB.batch(chunk.map((c) => env.DB.prepare('update leads set last_error = ?, updated_at = ? where id = ?').bind(`digest: ${r.error}`, ts, c.lead.id)));
       continue;
     }
+    headerSent = true;
     r.messages++;
     const ts = now();
     const res = await env.DB.batch(chunk.map((c) => moveStmt(env.DB, c.lead.id, 'drafted', 'listed', { listed_at: ts })));
@@ -73,15 +91,22 @@ export async function digest(env: Env, budget: Budget, nowSecs = Math.floor(Date
   return r;
 }
 
+/** Escape Discord markdown, so post text can't add links or formatting to the digest. */
+export const escapeMarkdown = (s: string) => s.replace(/[\\`*_~|>#<\[\]()-]/g, '\\$&');
+
+/** A URL safe to put inside a markdown link: http(s) only, no parentheses or spaces. */
+const linkUrl = (url: string | null | undefined) => safeUrl(url)?.replace(/\(/g, '%28').replace(/\)/g, '%29') ?? null;
+
 async function embedFor(env: Env, lead: Lead, nowSecs: number): Promise<DiscordEmbed> {
   const [posted, skipped] = await Promise.all(
     (['posted', 'skipped'] as const).map((s) => markUrl(env.PUBLIC_URL!, env.MARK_SECRET!, lead.id, s, nowSecs)),
   );
-  const draft = (lead.reply_draft ?? '').replace(/```/g, "'''");
-  const quote = (lead.post_text ?? '').replace(/\s+/g, ' ').slice(0, 300);
+  const draft = (lead.reply_draft ?? '').replace(/`/g, "'");
+  const quote = escapeMarkdown((lead.post_text ?? '').replace(/\s+/g, ' ').slice(0, 300));
+  const postUrl = linkUrl(lead.post_url);
   return {
     title: `${PLATFORM[lead.platform ?? ''] ?? lead.platform} · ${lead.author_handle ?? 'unknown'} · fit ${lead.fit_score ?? '?'}`.slice(0, 256),
-    url: lead.post_url ?? undefined,
+    url: postUrl ?? undefined,
     description: [
       `> ${quote}${(lead.post_text?.length ?? 0) > 300 ? '…' : ''}`,
       '',
@@ -89,7 +114,7 @@ async function embedFor(env: Env, lead: Lead, nowSecs: number): Promise<DiscordE
       '```',
       draft,
       '```',
-      `[Open post](${lead.post_url}) · [I posted it](${posted}) · [Skip](${skipped})`,
+      [postUrl && `[Open post](${postUrl})`, `[I posted it](${posted})`, `[Skip](${skipped})`].filter(Boolean).join(' · '),
     ].join('\n'),
     footer: { text: `lead ${lead.id}` },
   };
@@ -110,7 +135,15 @@ function page(status: number, title: string, body: string): Response {
       `<body><h1>${esc(title)}</h1>${body}</body></html>`,
     {
       status,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        // No scripts at all; the only thing the page does is post its own form back.
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      },
     },
   );
 }
@@ -136,7 +169,7 @@ export async function handleMark(env: Env, req: Request, nowSecs = Math.floor(Da
     return page(
       200,
       VERB[check.s],
-      `<p><a href="${esc(lead.post_url)}" rel="noreferrer">${esc(lead.post_url)}</a> · fit ${esc(lead.fit_score)}</p>` +
+      `<p>${safeUrl(lead.post_url) ? `<a href="${esc(safeUrl(lead.post_url))}" rel="noreferrer">${esc(lead.post_url)}</a>` : esc(lead.post_url)} · fit ${esc(lead.fit_score)}</p>` +
         `<blockquote>${esc(lead.reply_draft)}</blockquote>` +
         `<form method="post" action="${esc(url.pathname + url.search)}"><button type="submit">${VERB[check.s]}</button></form>`,
     );

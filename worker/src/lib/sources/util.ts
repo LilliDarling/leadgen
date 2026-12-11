@@ -64,6 +64,17 @@ export function toDomain(url: string | null | undefined): string | null {
   }
 }
 
+/** The URL if it is absolute http(s), else null. Scraped URLs end up as links, so no javascript: or data:. */
+export function safeUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export function toIso(value: string | null | undefined): string | null {
   if (!value) return null;
   const d = new Date(/^\d+$/.test(value) ? Number(value) : value);
@@ -126,16 +137,36 @@ export function htmlText(html: string): string {
 const SKIP_RULES: [reason: string, re: RegExp][] = [
   // The author is offering work, not hiring.
   ['seeking work', /^\s*seeking work\b|\[\s*for hire\s*\]|\b(available for (hire|work|freelance|new projects)|open to (work|new projects|freelance)|#opentowork|hire me\b|my services|dm me for (your|a) (project|website|app))/i],
-  // Recruiters, agencies, staffing.
-  ['recruiter or agency', /\b(recruit(er|ers|ing|ment)|staffing|talent (acquisition|partner)|head-?hunt\w*|on behalf of (a|an|our|my) client|our client|for (a|our) client|white[- ]label|we are an? (\w+ )?(agency|consultancy|dev shop)|placement fee|contract-to-hire via)\b/i],
+  // Recruiters, agencies, staffing firms posting for someone else. Needs that
+  // context: a founder "recruiting a freelance dev" or building a "staffing app"
+  // is a real lead, and so is a post saying "no recruiters".
+  ['recruiter or agency', new RegExp([
+    "\\b(i'?m|i am|we'?re|we are|as) an? ([\\w-]+ )?(recruiter|recruiting (firm|agency|company)|staffing (firm|agency|company)|agency|consultancy|dev shop|talent partner)\\b",
+    '\\b(recruiting|recruitment|staffing|talent|placement) (agenc(y|ies)|firms?|partners?)\\b',
+    '\\b(our|my) (recruiting |recruitment |staffing )?agency\\b',
+    '\\b(our|my) (recruiting|recruitment|staffing) (firm|company|team)\\b',
+    '\\btalent acquisition\\b',
+    '\\bhead-?hunt\\w*',
+    '\\bon behalf of (a|an|our|my) clients?\\b',
+    '\\b(for|with) (a|an|our|my) clients?\\b',
+    '\\bwhite[- ]label\\b',
+    '\\bplacement fee\\b',
+  ].join('|'), 'i')],
   // Unpaid or equity only.
   ['unpaid or equity-only', /\b(unpaid|no pay\b|without pay|for free\b|free of charge|volunteer(ing)?\b|pro bono|equity[- ]only|only equity|(paid|compensated|payment) (in|with) equity|sweat equity|rev(enue)?[- ]share only|(looking for|seeking|need|want) an? (technical |tech )?co-?founder)/i],
 ];
 
+/**
+ * "No recruiters or agencies, please" in a hiring post is a good sign, not a
+ * recruiter: take those phrases out before the rules look.
+ */
+const NEGATED = /\b(no|not|without|non)[- ](\w+ )?(recruiters?|recruiting|agenc(y|ies)|staffing( firms?)?|headhunters?)(\s*(,|\/|&|and|or)\s*(\w+ )?(recruiters?|recruiting|agenc(y|ies)|staffing( firms?)?|headhunters?|consultanc(y|ies)))*|\b(recruiters?|agenc(y|ies))( (and|or|\/) (recruiters?|agenc(y|ies)))? (need not|please don'?t|do not|don'?t) (apply|contact|reach out)/gi;
+
 /** Why a lane 1 post should be skipped, or null to keep it. */
 export function skipReason(text: string | null | undefined): string | null {
   if (!text) return 'empty post';
-  for (const [reason, re] of SKIP_RULES) if (re.test(text)) return reason;
+  const t = text.replace(NEGATED, ' ');
+  for (const [reason, re] of SKIP_RULES) if (re.test(t)) return reason;
   return null;
 }
 

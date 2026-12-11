@@ -7,7 +7,7 @@
 import { batchSize, num, type Env } from '../env';
 import type { Budget } from '../lib/budget';
 import { domainOf, errorText, kill, moveStmt, now, pick, type Lead } from '../lib/db';
-import { addLeads } from '../lib/sender';
+import { addLeads, MAX_LEADS_PER_REQUEST } from '../lib/sender';
 
 export interface PushResult {
   picked: number;
@@ -29,7 +29,8 @@ export async function push(env: Env, budget: Budget): Promise<PushResult> {
     return { picked: 0, queued: 0, dead: 0, paused: msg };
   }
 
-  const leads = await pick(env.DB, 'approved', batchSize(env), 2);
+  // Never more than one Smartlead request can take, whatever BATCH_SIZE says.
+  const leads = await pick(env.DB, 'approved', Math.min(batchSize(env), MAX_LEADS_PER_REQUEST), 2);
   const r: PushResult = { picked: leads.length, queued: 0, dead: 0 };
   if (!leads.length || !budget.has(1)) return r;
 

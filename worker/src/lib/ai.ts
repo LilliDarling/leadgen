@@ -313,10 +313,22 @@ const YC_SYSTEM =
   'do not congratulate on YC, do not mention AI unless their product is AI, do not invent facts. ' +
   'Answer with JSON only: {"opener": "..."}';
 
+/** Words that are part of a company's legal or full name but not what people call it. */
+const NAME_NOISE = new Set(['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'co', 'company', 'gmbh', 'plc', 'sa', 'bv', 'the', 'labs', 'lab', 'technologies', 'technology', 'tech', 'hq', 'ai', 'app', 'io', 'dev', 'com', 'software', 'systems', 'group', 'holdings']);
+
+/**
+ * The short name an opener would use: 'Pylon Labs, Inc.' -> 'pylon', 'Acme.dev' -> 'acme',
+ * 'The Browser Company' -> 'browser'. Falls back to the whole name, lower case.
+ */
+export function coreName(company: string): string {
+  const words = company.toLowerCase().replace(/\.[a-z]{2,}\b/g, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.find((w) => !NAME_NOISE.has(w)) ?? company.trim().toLowerCase();
+}
+
 /** A YC opener must name the company (the product), or it isn't specific enough. */
 export function validateYcOpener(o: Record<string, unknown>, company: string | null): string {
   const opener = validateOpener(o);
-  const name = company?.trim().toLowerCase();
+  const name = company?.trim() ? coreName(company) : null;
   if (name && !opener.toLowerCase().includes(name)) throw new Error(`opener does not name ${company}`);
   return opener;
 }

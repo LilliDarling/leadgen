@@ -90,3 +90,14 @@ describe('/mark links', () => {
     expect((await worker.fetch(new Request('https://w.test/run', { method: 'POST' }))).status).toBe(401);
   });
 });
+
+describe('/mark page hardening', () => {
+  it('sends a strict CSP and never links a non-http(s) post URL', async () => {
+    const id = await insertLead({ lane: 1, status: 'listed', platform: 'x', post_url: 'javascript:alert(1)', reply_draft: 'd' });
+    const res = await get(await link(id, 'posted'));
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+    const html = await res.text();
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain('javascript:alert(1)'); // shown as text only
+  });
+});

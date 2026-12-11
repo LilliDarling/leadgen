@@ -41,3 +41,17 @@ describe('lane 1 only drafts: no outside call can post on X, Reddit, HN or Disco
     expect(calls.filter((c) => c.url.includes('discord')).every((c) => c.url.startsWith('https://discord.com/api/webhooks/1/t'))).toBe(true);
   });
 });
+
+describe('allowlist details', () => {
+  it('accepts versioned Discord webhook URLs', () => {
+    expect(isAllowedUrl('https://discord.com/api/v10/webhooks/1/t?wait=true')).toBe(true);
+    expect(isAllowedUrl('https://discord.com/api/v10/channels/1/messages')).toBe(false);
+  });
+
+  it('never puts the path in its error: a webhook path is its token', async () => {
+    const err = await new Budget().fetch('https://evil.example/api/webhooks/123/SECRET-TOKEN').catch((e) => e);
+    expect(err).toBeInstanceOf(ForbiddenHost);
+    expect(err.message).toBe('outside call to a URL that is not allowed, on evil.example');
+    expect(err.message).not.toContain('SECRET-TOKEN');
+  });
+});

@@ -30,6 +30,16 @@ export const DISCORD_EMBEDS_MAX = 10;
 /** Discord's limit on all embed text in one message is 6000; keep a margin. */
 export const DISCORD_EMBED_CHARS_MAX = 5500;
 
+/** Discord answered with an error. `rejected` = it refused this message (4xx but 429): sending it again won't help. */
+export class DiscordError extends Error {
+  constructor(readonly status: number, body: string) {
+    super(`discord HTTP ${status}: ${body.slice(0, 200)}`);
+  }
+  get rejected() {
+    return this.status >= 400 && this.status < 500 && this.status !== 429;
+  }
+}
+
 export async function postDiscord(env: Env, budget: Budget, msg: DiscordMessage): Promise<void> {
   if (!env.DISCORD_WEBHOOK_URL) throw new Error('DISCORD_WEBHOOK_URL is not set');
   const url = new URL(env.DISCORD_WEBHOOK_URL);
@@ -39,7 +49,7 @@ export async function postDiscord(env: Env, budget: Budget, msg: DiscordMessage)
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...msg, allowed_mentions: { parse: [] } }),
   });
-  if (!res.ok) throw new Error(`discord HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new DiscordError(res.status, await res.text());
 }
 
 /** A plain-text ping. Logs instead when Discord isn't set up. */
